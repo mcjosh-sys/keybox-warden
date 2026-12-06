@@ -1,6 +1,6 @@
 # Integrity Keybox Guard (APatch / KernelSU / Magisk module)
 
-**Version:** v2.1.1 · **Author:** mcjosh ·
+**Version:** v2.2.0 · **Author:** mcjosh ·
 **Repo:** https://github.com/mcjosh-sys/integrity-keybox-guard-vili
 
 Automates the Play Integrity setup on a Xiaomi 11T Pro (vili) running
@@ -111,9 +111,10 @@ your `system=` choice is preserved.
 
 - **Module description** in the root manager shows live state, for example
   `🟢 Yurikey75 · expires 2026-12-16 06:14 UTC (10d 2h)`.
-- **WebUI**: live countdown, per-keybox verdicts, and buttons for Check now,
-  Fetch from GitHub, Inspect, Dry run, Log, Start/Stop watcher and Rollback,
-  plus a Settings panel.
+- **WebUI**: live countdown and per-keybox verdicts. Check now, Fetch latest, Dry run and
+  Rollback run in the background with a live progress card and a plain-language result.
+  Also has a certificate chain viewer, Environment and Log sheets, watcher control and
+  Settings.
 - **Notifications**: keybox installed, expiry warnings, safe mode on/off.
 
 ## Files

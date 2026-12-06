@@ -1,5 +1,23 @@
 # Changelog
 
+### v2.2.0 (2026-12-06)
+- **WebUI redesign for responsiveness.** Check now, Fetch, Dry run and Rollback run as
+  background jobs: the button reacts instantly, and a progress card shows each stage
+  (revocation list → installed keybox → "Checking keybox 2 of 3" → install) with live,
+  plain-language events. It ends in a result card ("All good", "Installed Yurikey76",
+  "No valid keybox"…); the raw output moved behind *Technical details*. Before this, the
+  page froze until the check finished and then printed raw terminal output.
+- Dashboard loads in ~0.3 s (keybox verdicts cached by each check, instead of every
+  keybox being re-validated on each refresh); reopening the page mid-check reattaches
+  to its progress
+- Formatted sheets instead of text dumps: certificate chain viewer (Inspect), Environment
+  table, colour-coded newest-first Log; rollback confirmation sheet; toasts
+- Fix: a junk keybox being replaced (e.g. TrickyStore's expired default `sw` keybox after
+  a reinstall) no longer overwrites the good `keybox.xml.bak` rollback target; history
+  copies of invalid keyboxes are labelled `-invalid`
+- New CLI modes `job <action|fetch|dry|rollback>` for the WebUI; shorter, human-readable
+  rejection reasons
+
 ### v2.1.1 (2026-12-06)
 - In-manager updates: `updateJson` in module.prop points to `update.json` on `main`, so
   APatch, KernelSU and Magisk show an **Update** button when a new release is published

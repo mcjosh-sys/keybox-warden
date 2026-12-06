@@ -2,176 +2,506 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Integrity Keybox Guard</title>
 <style>
-  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --fg:#e8eaf0; --dim:#9aa3b2;
-          --ok:#3ecf72; --warn:#f2b84b; --bad:#ef5b5b; --accent:#5b9cff; }
-  * { box-sizing: border-box; }
-  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: var(--bg); color: var(--fg); }
-  h1 { font-size: 19px; margin: 0 0 2px; }
-  .sub { color: var(--dim); font-size: 12px; margin-bottom: 14px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
-  .hero { display: flex; align-items: center; gap: 14px; }
-  .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; background: var(--dim); box-shadow: 0 0 12px currentColor; }
-  .state { font-size: 18px; font-weight: 650; }
-  .count { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 6px; }
-  .meta { color: var(--dim); font-size: 12px; line-height: 1.6; margin-top: 6px; }
-  .badge { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); margin-right: 6px; color: var(--dim); }
-  .badge.ok { color: var(--ok); border-color: #285c3c; } .badge.bad { color: var(--bad); border-color: #6b2b2b; }
-  .kb { border-top: 1px solid var(--line); padding: 10px 0; font-size: 13px; }
-  .kb:first-of-type { border-top: 0; }
-  .kb b { font-size: 14px; }
-  .kb .why { color: var(--dim); font-size: 12px; word-break: break-word; margin-top: 3px; }
-  .file { color: var(--dim); font-size: 11px; word-break: break-all; }
-  .btns { display: flex; flex-wrap: wrap; gap: 8px; }
-  button { background: #22406e; color: #fff; border: 0; padding: 10px 13px; border-radius: 10px; font-size: 13px; }
-  button.alt { background: #262b35; } button.danger { background: #5a2626; }
-  button:disabled { opacity: .5; }
-  pre { background: #0b0d11; border: 1px solid var(--line); border-radius: 10px; padding: 10px; white-space: pre-wrap;
-        word-break: break-word; font-size: 11.5px; max-height: 50vh; overflow: auto; margin: 10px 0 0; }
-  label.row { display: flex; justify-content: space-between; align-items: center; padding: 7px 0; font-size: 13px; border-top: 1px solid var(--line); }
-  label.row:first-of-type { border-top: 0; }
-  label.row small { display: block; color: var(--dim); font-size: 11px; }
-  input[type=number] { width: 70px; background: #0b0d11; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 8px; }
+  :root {
+    --bg:#0e1014; --card:#171a21; --card2:#1d2129; --line:#2a2f3a; --fg:#e9ebf1; --dim:#98a1b3;
+    --ok:#3ecf72; --okbg:#173823; --warn:#f2b84b; --warnbg:#3a2e14; --bad:#ef5b5b; --badbg:#3d1a1a;
+    --accent:#5b9cff; --accentbg:#1b2b47; --radius:16px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 16px 16px 40px; background: var(--bg); color: var(--fg); }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: .01em; }
+  .chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; padding: 3px 9px; border-radius: 99px;
+          background: var(--card2); border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+  .chip.ok { color: var(--ok); border-color: #285c3c; background: var(--okbg); }
+  .chip.bad { color: var(--bad); border-color: #6b2b2b; background: var(--badbg); }
+  .chip.warn { color: var(--warn); border-color: #6b5426; background: var(--warnbg); }
+  .chip.acc { color: var(--accent); border-color: #2f4a7a; background: var(--accentbg); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 12px; }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .07em; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
+
+  /* hero */
+  .hero-top { display: flex; align-items: center; gap: 12px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--dim); flex: none; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 14px var(--ok); }
+  .dot.warn { background: var(--warn); box-shadow: 0 0 14px var(--warn); }
+  .dot.bad { background: var(--bad); box-shadow: 0 0 14px var(--bad); }
+  .state { font-size: 17px; font-weight: 650; }
+  .state small { color: var(--dim); font-weight: 400; }
+  .count { font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; margin: 10px 0 2px; letter-spacing: -.01em; }
+  .count-label { font-size: 12px; color: var(--dim); }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .skel { background: linear-gradient(90deg, #1d2129 0%, #262b35 50%, #1d2129 100%); background-size: 200% 100%;
+          animation: shimmer 1.2s linear infinite; border-radius: 8px; color: transparent !important; }
+  @keyframes shimmer { from { background-position: 200% 0 } to { background-position: -200% 0 } }
+
+  /* buttons */
+  button { font: inherit; cursor: pointer; border: 0; border-radius: 12px; color: var(--fg); transition: transform .08s, opacity .2s, background .2s; }
+  button:active { transform: scale(.97); }
+  button:disabled { opacity: .45; pointer-events: none; }
+  .primary { width: 100%; background: var(--accent); color: #fff; font-size: 15px; font-weight: 600; padding: 14px; display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .secondary { background: var(--card2); border: 1px solid var(--line); padding: 11px; font-size: 13px; }
+  .tools { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .tool { background: transparent; border: 1px solid var(--line); color: var(--dim); font-size: 12px; padding: 7px 11px; border-radius: 99px; }
+  .tool.danger { color: var(--bad); border-color: #5a2a2a; }
+
+  /* job panel */
+  #job { display: none; }
+  #job.show { display: block; animation: rise .22s ease-out; }
+  @keyframes rise { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
+  .job-head { display: flex; align-items: center; gap: 12px; }
+  .spinner { width: 22px; height: 22px; border-radius: 50%; border: 3px solid #2c3442; border-top-color: var(--accent);
+             animation: spin .8s linear infinite; flex: none; will-change: transform; }
+  @keyframes spin { to { transform: rotate(360deg) } }
+  .job-title { font-size: 15px; font-weight: 600; }
+  .job-sub { font-size: 12px; color: var(--dim); margin-top: 2px; line-height: 1.4; }
+  .bar { height: 6px; background: #252a34; border-radius: 99px; overflow: hidden; margin: 14px 0 4px; }
+  .bar > div { height: 100%; width: 3%; background: var(--accent); border-radius: 99px; transition: width .45s ease; }
+  .stage { font-size: 12px; color: var(--dim); display: flex; justify-content: space-between; gap: 8px; }
+  .result-icon { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; font-size: 22px; font-weight: 700; flex: none; }
+  .result-icon.ok { background: var(--okbg); color: var(--ok); }
+  .result-icon.warn { background: var(--warnbg); color: var(--warn); }
+  .result-icon.bad { background: var(--badbg); color: var(--bad); }
+  .result-icon.info { background: var(--accentbg); color: var(--accent); }
+  .events { list-style: none; padding: 0; margin: 14px 0 0; }
+  .events li { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; line-height: 1.4; padding: 6px 0; border-top: 1px solid #21252e; animation: rise .2s ease-out; }
+  .events li:first-child { border-top: 0; }
+  .ev-i { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; flex: none; margin-top: 1px; }
+  .ev-ok { background: var(--okbg); color: var(--ok); } .ev-change { background: var(--accentbg); color: var(--accent); }
+  .ev-warn { background: var(--warnbg); color: var(--warn); } .ev-bad { background: var(--badbg); color: var(--bad); }
+  .ev-info { background: #252a34; color: var(--dim); }
+  details { margin-top: 12px; }
+  summary { font-size: 12px; color: var(--dim); cursor: pointer; padding: 4px 0; }
+  pre { background: #0a0c10; border: 1px solid var(--line); border-radius: 10px; padding: 10px; white-space: pre-wrap; word-break: break-word;
+        font-size: 11px; line-height: 1.45; max-height: 45vh; overflow: auto; margin: 8px 0 0; color: #c5cad6; }
+  .job-actions { display: flex; gap: 8px; margin-top: 14px; }
+  .job-actions button { flex: 1; }
+
+  /* keyboxes */
+  .kb { padding: 11px 0; border-top: 1px solid #21252e; }
+  .kb:first-of-type { border-top: 0; padding-top: 0; }
+  .kb-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .kb-name { font-weight: 600; font-size: 14px; }
+  .kb-why { font-size: 12px; color: var(--dim); margin-top: 4px; }
+  .kb-more { display: none; margin-top: 8px; font-size: 11px; color: var(--dim); word-break: break-all; }
+  .kb.open .kb-more { display: block; }
+  .kb-more button { margin-top: 8px; }
+  .empty { color: var(--dim); font-size: 13px; }
+
+  /* settings */
+  label.set { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; font-size: 13px; border-top: 1px solid #21252e; }
+  label.set:first-of-type { border-top: 0; padding-top: 0; }
+  label.set small { display: block; color: var(--dim); font-size: 11px; margin-top: 2px; }
+  input[type=number] { width: 74px; background: #0a0c10; color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 7px; font: inherit; }
+  .switch { position: relative; width: 44px; height: 26px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span { position: absolute; inset: 0; background: #2c3240; border-radius: 99px; transition: .2s; }
+  .switch span::after { content: ""; position: absolute; width: 20px; height: 20px; left: 3px; top: 3px; background: #cfd5e1; border-radius: 50%; transition: .2s; }
+  .switch input:checked + span { background: var(--accent); }
+  .switch input:checked + span::after { transform: translateX(18px); background: #fff; }
+
+  /* sheet + toast */
+  .scrim { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; z-index: 10; }
+  .scrim.show { display: block; animation: fade .18s; }
+  @keyframes fade { from { opacity: 0 } }
+  .sheet { position: fixed; left: 0; right: 0; bottom: 0; max-height: 86vh; background: var(--card); border-top-left-radius: 20px; border-top-right-radius: 20px;
+           border-top: 1px solid var(--line); padding: 10px 16px 24px; z-index: 11; transform: translateY(105%); transition: transform .25s ease; display: flex; flex-direction: column; }
+  .sheet.show { transform: none; }
+  .grab { width: 38px; height: 4px; background: #3a404d; border-radius: 99px; margin: 0 auto 10px; }
+  .sheet-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .sheet-head b { font-size: 16px; }
+  .sheet-body { overflow: auto; }
+  .kv { display: grid; grid-template-columns: 96px 1fr; gap: 6px 12px; font-size: 12.5px; }
+  .kv div:nth-child(odd) { color: var(--dim); }
+  .kv .miss { color: var(--bad); }
+  .cert { background: var(--card2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-top: 8px; font-size: 12px; }
+  .cert .cn { font-weight: 600; font-size: 13px; margin: 4px 0; word-break: break-all; }
+  .cert .l { color: var(--dim); }
+  .mono { font-family: ui-monospace, monospace; font-size: 11px; word-break: break-all; }
+  .chain-line { width: 2px; height: 10px; background: var(--line); margin: 0 0 0 18px; }
+  .banner { border-radius: 12px; padding: 10px 12px; font-size: 13px; font-weight: 600; }
+  .banner.ok { background: var(--okbg); color: var(--ok); } .banner.bad { background: var(--badbg); color: var(--bad); }
+  .logline { font-family: ui-monospace, monospace; font-size: 11px; padding: 3px 0; border-bottom: 1px solid #1c2027; word-break: break-word; color: #b9c0ce; }
+  .logline.g { color: var(--ok); } .logline.y { color: var(--warn); } .logline.r { color: var(--bad); } .logline.h { color: var(--accent); }
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 30px); opacity: 0; background: #2a3140; color: var(--fg);
+           padding: 10px 16px; border-radius: 12px; font-size: 13px; z-index: 20; transition: .25s; pointer-events: none; max-width: 90vw; text-align: center; }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .confirm-text { font-size: 13px; color: var(--dim); line-height: 1.5; margin: 0 0 14px; }
 </style>
 </head>
 <body>
-<h1>Integrity Keybox Guard</h1>
-<div class="sub">Drop a fresh <b>YurikeyXX.xml</b> into <b>Download/Keybox</b> — the watcher validates and installs it within about a minute.</div>
+<header>
+  <h1>Keybox Guard</h1>
+  <span class="chip" id="rootChip">…</span>
+</header>
 
-<div class="card">
-  <div class="hero"><div class="dot" id="dot"></div><div class="state" id="state">Loading…</div></div>
+<div class="card" id="hero">
+  <div class="hero-top"><div class="dot" id="dot"></div><div class="state skel" id="state">Loading status</div></div>
   <div class="count" id="count"></div>
+  <div class="count-label" id="countLabel"></div>
   <div class="meta" id="meta"></div>
 </div>
 
-<div class="card">
-  <h2>Actions</h2>
-  <div class="btns">
-    <button onclick="act('action')">Check now</button>
-    <button onclick="act('fetch')">Fetch from GitHub</button>
-    <button class="alt" onclick="inspect()">Inspect installed</button>
-    <button class="alt" onclick="act('dry')">Dry run</button>
-    <button class="alt" onclick="showLog()">Log</button>
-    <button class="alt" onclick="act('env')">Environment</button>
-    <button class="alt" id="dbtn" onclick="toggleDaemon()">Watcher</button>
-    <button class="danger" onclick="if(confirm('Reinstall the previous keybox (only if still valid)?')) act('rollback')">Rollback</button>
+<div class="card" id="actions">
+  <button class="primary" id="btnCheck" onclick="runJob('action')">Check now</button>
+  <div class="row">
+    <button class="secondary" id="btnFetch" onclick="runJob('fetch')">Fetch latest</button>
+    <button class="secondary" id="btnDry" onclick="runJob('dry')">Dry run</button>
   </div>
-  <pre id="out" style="display:none"></pre>
+  <div class="tools">
+    <button class="tool" onclick="openInspect('/data/adb/tricky_store/keybox.xml')">Inspect installed</button>
+    <button class="tool" onclick="openEnv()">Environment</button>
+    <button class="tool" onclick="openLog()">Log</button>
+    <button class="tool" id="btnWatcher" onclick="toggleWatcher()">Watcher</button>
+    <button class="tool danger" id="btnRollback" onclick="confirmRollback()">Rollback</button>
+  </div>
+</div>
+
+<div class="card" id="job">
+  <div class="job-head">
+    <div id="jobIcon" class="spinner"></div>
+    <div><div class="job-title" id="jobTitle"></div><div class="job-sub" id="jobSub"></div></div>
+  </div>
+  <div id="jobProgress">
+    <div class="bar"><div id="barFill"></div></div>
+    <div class="stage"><span id="stage">Starting…</span><span id="elapsed"></span></div>
+  </div>
+  <ul class="events" id="events"></ul>
+  <details id="jobDetails" style="display:none"><summary>Technical details</summary><pre id="jobOutput"></pre></details>
+  <div class="job-actions" id="jobActions" style="display:none"><button class="secondary" onclick="closeJob()">Done</button></div>
 </div>
 
 <div class="card">
   <h2>Keyboxes</h2>
-  <div id="kbs"><div class="kb">Scanning…</div></div>
+  <div id="kbs"><div class="skel" style="height:44px"></div></div>
 </div>
 
 <div class="card">
   <h2>Settings</h2>
-  <label class="row"><span>Auto-fetch Yurikey GitHub key<small>when nothing valid, or installed expires soon</small></span><input type="checkbox" id="AUTO_DOWNLOAD"></label>
-  <label class="row"><span>Prefetch window (hours before expiry)</span><input type="number" id="PREFETCH_HOURS" min="1" max="240"></label>
-  <label class="row"><span>Notifications<small>install, expiry warnings, safe mode</small></span><input type="checkbox" id="NOTIFY"></label>
-  <label class="row"><span>Archive dead inbox files<small>to Download/Keybox/rejected</small></span><input type="checkbox" id="ARCHIVE_DEAD"></label>
-  <label class="row"><span>Full re-check interval (minutes)</span><input type="number" id="CHECK_INTERVAL" min="5" max="1440"></label>
-  <div class="btns" style="margin-top:8px"><button onclick="saveCfg()">Save settings</button></div>
+  <label class="set"><span>Auto-fetch from Yurikey GitHub<small>When nothing is valid, or the keybox expires soon</small></span>
+    <span class="switch"><input type="checkbox" id="AUTO_DOWNLOAD"><span></span></span></label>
+  <label class="set"><span>Prefetch window<small>Hours before expiry to look for a new keybox</small></span><input type="number" id="PREFETCH_HOURS" min="1" max="240"></label>
+  <label class="set"><span>Notifications<small>Installs, expiry warnings, safe mode</small></span>
+    <span class="switch"><input type="checkbox" id="NOTIFY"><span></span></span></label>
+  <label class="set"><span>Tidy dead keyboxes<small>Move expired/revoked files to Download/Keybox/rejected</small></span>
+    <span class="switch"><input type="checkbox" id="ARCHIVE_DEAD"><span></span></span></label>
+  <label class="set"><span>Background re-check<small>Minutes between full checks</small></span><input type="number" id="CHECK_INTERVAL" min="5" max="1440"></label>
+  <button class="secondary" style="width:100%;margin-top:10px" onclick="saveCfg()">Save settings</button>
 </div>
+
+<div class="scrim" id="scrim" onclick="closeSheet()"></div>
+<div class="sheet" id="sheet">
+  <div class="grab"></div>
+  <div class="sheet-head"><b id="sheetTitle"></b><button class="tool" onclick="closeSheet()">Close</button></div>
+  <div class="sheet-body" id="sheetBody"></div>
+</div>
+<div class="toast" id="toast"></div>
 
 <script>
 const G = '/data/adb/modules/integrity_keybox_guard/common/keybox_guard.sh';
 const SD = '/data/adb/integrity_keybox_guard';
-let S = null, timer = null;
+const JD = SD + '/job';
+let S = null, job = null;
 
-// KernelSU / APatch WebUI bridge: ksu.exec(cmd, optionsJson, callbackName) is callback-based.
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+// Let the browser paint before a (possibly blocking) bridge call.
+const nextFrame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+
+// KernelSU / APatch / WebUI X bridge: ksu.exec(cmd, optionsJson, callbackName).
 function exec(cmd) {
   return new Promise(resolve => {
-    if (typeof ksu === 'undefined') { resolve({ errno: 1, stdout: '', stderr: 'ksu bridge unavailable (open from the APatch / KernelSU manager)' }); return; }
-    const cb = 'kbg_cb_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
-    window[cb] = (errno, stdout, stderr) => { delete window[cb]; resolve({ errno, stdout, stderr }); };
+    if (typeof ksu === 'undefined') { resolve({ errno: 1, stdout: '', stderr: 'Open this page from your root manager (APatch / KernelSU / WebUI X).' }); return; }
+    const cb = 'kbg_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
+    window[cb] = (errno, stdout, stderr) => { delete window[cb]; resolve({ errno, stdout: stdout || '', stderr: stderr || '' }); };
     try { ksu.exec(cmd, '{}', cb); } catch (e) { delete window[cb]; resolve({ errno: 1, stdout: '', stderr: String(e) }); }
   });
 }
-function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+function toast(msg) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2600);
+}
 function left(sec) {
   if (sec <= 0) return 'expired';
   const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60), s = Math.floor(sec % 60);
   return (d ? d + 'd ' : '') + String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
 }
+function leftShort(sec) {
+  if (sec <= 0) return 'expired';
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+  return d ? d + 'd ' + h + 'h' : h ? h + 'h ' + m + 'm' : m + 'm';
+}
 function ago(ep) {
   if (!ep) return 'never';
   const s = Date.now() / 1000 - ep;
-  return s < 90 ? Math.round(s) + 's ago' : s < 5400 ? Math.round(s / 60) + 'm ago' : Math.round(s / 3600) + 'h ago';
+  return s < 60 ? 'just now' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 172800 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' days ago';
 }
-function out(text) { const o = document.getElementById('out'); o.style.display = 'block'; o.textContent = text; }
+const fmtDate = ep => ep ? new Date(ep * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
 
+/* ------------------------------------------------------------ dashboard */
 function tick() {
-  if (!S) return;
-  const el = document.getElementById('count');
-  if (S.state === 'valid' && S.expiryEpoch) {
-    const sec = S.expiryEpoch - Date.now() / 1000;
-    el.textContent = left(sec);
-    el.style.color = sec < 6 * 3600 ? 'var(--bad)' : sec < 86400 ? 'var(--warn)' : 'var(--fg)';
-  } else el.textContent = '';
+  if (!S || S.state !== 'valid' || !S.expiryEpoch) return;
+  const sec = S.expiryEpoch - Date.now() / 1000;
+  $('count').textContent = left(sec);
+  $('count').style.color = sec < 6 * 3600 ? 'var(--bad)' : sec < 86400 ? 'var(--warn)' : 'var(--fg)';
 }
 
 async function refresh() {
   const r = await exec('sh ' + G + ' json');
-  try { S = JSON.parse(r.stdout); } catch (e) { document.getElementById('state').textContent = 'Error: ' + (r.stderr || r.stdout || e); return; }
-  const dot = document.getElementById('dot'), st = document.getElementById('state');
+  let j; try { j = JSON.parse(r.stdout); } catch (e) {
+    $('state').classList.remove('skel'); $('state').textContent = 'Couldn\'t load status'; $('countLabel').textContent = r.stderr || String(e); return;
+  }
+  S = j;
+  const st = $('state'), dot = $('dot'); st.classList.remove('skel');
   const sec = S.expiryEpoch - Date.now() / 1000;
+  $('rootChip').textContent = ({ apatch: 'APatch', ksu: 'KernelSU', magisk: 'Magisk' })[S.root] || 'root: ' + (S.root || '?');
   if (S.state === 'valid') {
-    const c = sec < 86400 ? 'var(--warn)' : 'var(--ok)';
-    dot.style.background = c; dot.style.color = c;
-    st.innerHTML = esc(S.label) + ' <span style="color:var(--dim);font-weight:400">· STRONG-capable</span>';
+    dot.className = 'dot ' + (sec < 86400 ? 'warn' : 'ok');
+    st.innerHTML = esc(S.label) + ' <small>· STRONG-capable</small>';
+    $('countLabel').textContent = 'until expiry · ' + fmtDate(S.expiryEpoch);
   } else if (S.state === 'safe') {
-    dot.style.background = 'var(--bad)'; dot.style.color = 'var(--bad)';
-    st.textContent = 'No valid keybox — BASIC-only safe mode';
-  } else { dot.style.background = 'var(--dim)'; st.textContent = 'Not checked yet'; }
-  document.getElementById('meta').innerHTML =
-    (S.expiry ? 'Expires ' + esc(S.expiry) + '<br>' : '') +
-    'Root: ' + esc(S.root || '?') + ' · last check ' + ago(S.checkedEpoch) + ' · revocation list ' + ago(S.revocationEpoch) + '<br>' +
-    '<span class="badge ' + (S.daemon ? 'ok">watcher running' : 'bad">watcher stopped') + '</span>';
-  document.getElementById('dbtn').textContent = S.daemon ? 'Stop watcher' : 'Start watcher';
-  const kbs = document.getElementById('kbs');
-  kbs.innerHTML = (S.candidates || []).map(k => {
-    const exp = k.expiryEpoch ? new Date(k.expiryEpoch * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : '';
-    return '<div class="kb"><b>' + esc(k.label || '?') + '</b> ' +
-      (k.installed ? '<span class="badge ok">installed</span>' : '') +
-      '<span class="badge ' + (k.valid ? 'ok">valid' : 'bad">rejected') + '</span>' +
-      (k.gen ? '<span class="badge">gen ' + k.gen + '</span>' : '') +
-      '<div class="why">' + esc(k.reason) + (exp && k.valid ? '' : '') + '</div>' +
-      '<div class="file">' + esc(k.file) + '</div></div>';
-  }).join('') || '<div class="kb">No keyboxes found. Put one in Download/Keybox.</div>';
+    dot.className = 'dot bad'; st.textContent = 'No valid keybox';
+    $('count').textContent = ''; $('countLabel').textContent = 'BASIC-only safe mode. Save a new YurikeyXX.xml to Download/Keybox.';
+  } else {
+    dot.className = 'dot'; st.textContent = 'Not checked yet'; $('count').textContent = ''; $('countLabel').textContent = 'Tap Check now.';
+  }
+  $('meta').innerHTML =
+    '<span class="chip ' + (S.daemon ? 'ok">● Watcher on' : 'bad">● Watcher off') + '</span>' +
+    '<span class="chip">Checked ' + ago(S.checkedEpoch) + '</span>' +
+    '<span class="chip">Revocation list ' + ago(S.revocationEpoch) + '</span>' +
+    (S.busy && !job ? '<span class="chip acc">Background check running…</span>' : '');
+  $('btnWatcher').textContent = S.daemon ? 'Stop watcher' : 'Start watcher';
+  renderKeyboxes();
   const c = S.config || {};
-  for (const k of ['AUTO_DOWNLOAD', 'NOTIFY', 'ARCHIVE_DEAD']) document.getElementById(k).checked = c[k] === '1';
-  document.getElementById('PREFETCH_HOURS').value = c.PREFETCH_HOURS || 36;
-  document.getElementById('CHECK_INTERVAL').value = Math.round((+c.CHECK_INTERVAL || 1800) / 60);
+  for (const k of ['AUTO_DOWNLOAD', 'NOTIFY', 'ARCHIVE_DEAD']) $(k).checked = c[k] === '1';
+  $('PREFETCH_HOURS').value = c.PREFETCH_HOURS || 36;
+  $('CHECK_INTERVAL').value = Math.round((+c.CHECK_INTERVAL || 1800) / 60);
   tick();
+  if (S.job === 'running' && !job) attachJob();
 }
 
-async function act(what) {
-  const cmd = what === 'dry' ? 'DRY_RUN=1 sh ' + G + ' action' : 'sh ' + G + ' ' + what;
-  out('Running ' + what + '…');
-  const r = await exec(cmd + ' 2>&1');
-  out((r.stdout || '') + (r.stderr || '') + '\n[exit ' + r.errno + ']');
+function renderKeyboxes() {
+  const seen = new Set(), items = [];
+  for (const k of (S.candidates || [])) {        // the installed copy and its inbox copy -> one row
+    const key = k.label + '|' + k.expiryEpoch + '|' + k.valid;
+    if (seen.has(key)) continue; seen.add(key); items.push(k);
+  }
+  $('kbs').innerHTML = items.map(k => {
+    const where = k.file.startsWith('/data/adb/tricky_store') ? 'TrickyStore' : k.file.includes('/rejected/') ? 'Rejected folder' :
+                  k.file.includes('/Telegram/') ? 'Telegram' : k.file.includes('github_keybox') ? 'GitHub' : 'Inbox';
+    const why = k.valid && k.expiryEpoch ? leftShort(k.expiryEpoch - Date.now() / 1000) + ' left · ' + fmtDate(k.expiryEpoch) : (k.short || k.reason);
+    return '<div class="kb" onclick="this.classList.toggle(\'open\')">' +
+      '<div class="kb-top"><span class="kb-name">' + esc(k.label || 'Unknown keybox') + '</span>' +
+      (k.installed ? '<span class="chip ok">In use</span>' : k.valid ? '<span class="chip ok">Valid</span>' : '<span class="chip bad">Rejected</span>') +
+      '<span class="chip">' + where + '</span></div>' +
+      '<div class="kb-why">' + esc(why) + '</div>' +
+      '<div class="kb-more">' + esc(k.reason) + '<br>' + esc(k.file) +
+      '<br><button class="tool" data-file="' + esc(k.file) + '" onclick="event.stopPropagation();openInspect(this.dataset.file)">Inspect certificates</button></div></div>';
+  }).join('') || '<div class="empty">No keyboxes yet. Save a YurikeyXX.xml to Download/Keybox.</div>';
+}
+
+/* ----------------------------------------------------------------- jobs */
+const JOB_TEXT = {
+  action:   ['Checking your keybox…', 'Validating every certificate against Google\'s revocation list'],
+  fetch:    ['Fetching the latest keybox…', 'Downloading from Yurikey\'s GitHub and validating it'],
+  dry:      ['Dry run…', 'Seeing what would change - nothing will be modified'],
+  rollback: ['Restoring the previous keybox…', 'Validating the backup before putting it back'],
+};
+const EV_ICON = { ok: '✓', change: '↻', warn: '!', bad: '✕', info: '•' };
+
+function setBusy(b) { for (const id of ['btnCheck', 'btnFetch', 'btnDry', 'btnRollback']) $(id).disabled = b; }
+
+function showJobRunning(kind, attached) {
+  const [t, s] = JOB_TEXT[kind] || JOB_TEXT.action;
+  $('jobIcon').className = 'spinner'; $('jobIcon').textContent = '';
+  $('jobTitle').textContent = t; $('jobSub').textContent = attached ? 'Following a check that was already running' : s;
+  $('jobProgress').style.display = ''; $('barFill').style.width = '3%'; $('stage').textContent = 'Starting…'; $('elapsed').textContent = '';
+  $('events').innerHTML = ''; $('jobDetails').style.display = 'none'; $('jobDetails').open = false; $('jobActions').style.display = 'none';
+  $('job').classList.add('show');
+  $('btnCheck').innerHTML = '<span class="spinner" style="width:16px;height:16px;border-width:2px;border-top-color:#fff"></span> Working…';
+  $('job').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+async function runJob(kind) {
+  if (job) return;
+  job = { kind, started: Date.now(), shown: 0, deadPolls: 0 };
+  setBusy(true); showJobRunning(kind);
+  await nextFrame();
+  const r = await exec('sh ' + G + ' job ' + kind);
+  const out = r.stdout.trim();
+  if (out === 'busy') $('jobSub').textContent = 'A check was already running - following it';
+  else if (out !== 'started') return finishJob({ exit: '1', output: (r.stdout + r.stderr) || 'Could not start the check.', result: {}, events: [] });
+  poll();
+}
+
+async function attachJob() {
+  const k = await exec('cat ' + JD + '/kind 2>/dev/null');
+  job = { kind: (k.stdout.trim() || 'action'), started: Date.now(), shown: 0, deadPolls: 0 };
+  setBusy(true); showJobRunning(job.kind, true); poll();
+}
+
+function parseJob(txt) {
+  const sec = {}; let cur = null;
+  for (const line of txt.split('\n')) {
+    const m = line.match(/^@@(\w)$/);
+    if (m) { cur = m[1]; sec[cur] = []; continue; }
+    if (cur) sec[cur].push(line);
+  }
+  const prog = (sec.P || [''])[0].split('|');
+  const events = (sec.E || []).filter(Boolean).map(l => { const i = l.indexOf('|'); return { type: l.slice(0, i), text: l.slice(i + 1) }; });
+  const result = {}; (sec.R || []).forEach(l => { const i = l.indexOf('='); if (i > 0) result[l.slice(0, i)] = l.slice(i + 1); });
+  return { pct: +prog[0] || 0, stage: prog[1] || '', events, result, exit: ((sec.X || [''])[0] || '').trim(),
+           alive: ((sec.A || ['0'])[0] || '').trim() === '1', started: +((sec.S || ['0'])[0]) || 0 };
+}
+
+function renderEvents(evs, dry) {
+  const ul = $('events');
+  for (let i = job ? job.shown : 0; i < evs.length; i++) {
+    const e = evs[i], li = document.createElement('li');
+    const text = dry && e.type === 'change' ? 'Would: ' + e.text.charAt(0).toLowerCase() + e.text.slice(1) : e.text;
+    li.innerHTML = '<span class="ev-i ev-' + esc(e.type) + '">' + (EV_ICON[e.type] || '•') + '</span><span>' + esc(text) + '</span>';
+    ul.appendChild(li);
+  }
+  if (job) job.shown = evs.length;
+}
+
+async function poll() {
+  if (!job) return;
+  const r = await exec('d=' + JD + '; echo @@P; cat $d/progress 2>/dev/null; echo @@E; cat $d/events 2>/dev/null; echo @@R; cat $d/result 2>/dev/null; ' +
+                       'echo @@X; cat $d/exit 2>/dev/null; echo @@S; cat $d/started 2>/dev/null; echo @@A; kill -0 $(cat $d/pid 2>/dev/null) 2>/dev/null && echo 1 || echo 0');
+  const j = parseJob(r.stdout);
+  $('barFill').style.width = Math.max(3, Math.min(100, j.pct)) + '%';
+  if (j.stage) $('stage').textContent = j.stage;
+  const t0 = j.started ? j.started * 1000 : job.started;
+  $('elapsed').textContent = Math.max(0, Math.round((Date.now() - t0) / 1000)) + 's';
+  renderEvents(j.events, job.kind === 'dry');
+  if (j.exit !== '') {
+    const o = await exec('tail -n 250 ' + JD + '/output 2>/dev/null');
+    return finishJob({ ...j, output: o.stdout });
+  }
+  if (!j.alive) {
+    if (++job.deadPolls >= 4) {
+      const o = await exec('tail -n 250 ' + JD + '/output 2>/dev/null');
+      return finishJob({ ...j, exit: '1', output: o.stdout || 'The check stopped unexpectedly.' });
+    }
+  } else job.deadPolls = 0;
+  setTimeout(poll, 450);
+}
+
+function summarize(kind, j) {
+  const R = j.result || {}, ev = j.events || [];
+  const changes = ev.filter(e => e.type === 'change' || e.type === 'bad');
+  const installed = ev.find(e => e.type === 'change' && /^Installed /.test(e.text));
+  if (kind === 'rollback') {
+    if (R.state === 'rolledback') return ['ok', '✓', R.changed === '1' ? 'Restored ' + R.label : R.label + ' is already in use', R.expiry ? 'Valid until ' + R.expiry : ''];
+    return ['bad', '✕', 'Can\'t roll back', R.reason ? 'The previous keybox is ' + R.reason + '.' : 'See Technical details.'];
+  }
+  if (R.state === 'error' || (!R.state && j.exit !== '0')) return ['bad', '✕', 'The check didn\'t finish', 'Open Technical details below to see why.'];
+  if (R.state === 'unknown') return ['warn', '!', 'Clock not set yet', 'The phone\'s clock isn\'t synced, so expiry can\'t be judged. Try again in a minute.'];
+  if (R.state === 'safe') return ['bad', '✕', kind === 'dry' ? 'No valid keybox (dry run)' : 'No valid keybox',
+    'Play services ' + (kind === 'dry' ? 'would be' : 'were') + ' detached to protect BASIC integrity. Save a new YurikeyXX.xml to Download/Keybox.'];
+  if (kind === 'dry') return ['info', 'i', 'Dry run complete', changes.length ? changes.length + ' change' + (changes.length > 1 ? 's' : '') + ' would be made - nothing was modified.' : 'Nothing would change - everything is already correct.'];
+  if (installed) return ['ok', '✓', installed.text.replace(/ - valid until.*/, ''), 'Valid until ' + R.expiry + ' (' + R.left + ' left). Re-check Play Integrity in a minute.'];
+  if (R.changed === '1') return ['ok', '✓', 'All good - fixed ' + changes.length + ' thing' + (changes.length === 1 ? '' : 's'), R.label + ' is valid for ' + R.left + '.'];
+  return ['ok', '✓', 'All good', R.label + ' is valid for ' + R.left + '. Nothing needed changing.'];
+}
+
+function finishJob(j) {
+  const kind = job ? job.kind : 'action';
+  renderEvents(j.events || [], kind === 'dry');
+  const [cls, icon, title, sub] = summarize(kind, j);
+  $('jobIcon').className = 'result-icon ' + cls; $('jobIcon').textContent = icon;
+  $('jobTitle').textContent = title; $('jobSub').textContent = sub;
+  $('jobProgress').style.display = 'none';
+  $('jobOutput').textContent = (j.output || '').trim() || '(no output)';
+  $('jobDetails').style.display = ''; $('jobActions').style.display = '';
+  $('btnCheck').textContent = 'Check now';
+  job = null; setBusy(false);
   refresh();
 }
-async function inspect() {
-  out('Inspecting…');
-  const r = await exec('sh ' + G + ' inspect /data/adb/tricky_store/keybox.xml 2>&1');
-  out(r.stdout || r.stderr);
+function closeJob() { $('job').classList.remove('show'); }
+
+/* ---------------------------------------------------------------- sheet */
+function openSheet(title, html) {
+  $('sheetTitle').textContent = title; $('sheetBody').innerHTML = html;
+  $('scrim').classList.add('show'); requestAnimationFrame(() => $('sheet').classList.add('show'));
 }
-async function showLog() {
-  const r = await exec('tail -n 80 ' + SD + '/guard.log');
-  out(r.stdout || '(empty log)');
+function closeSheet() { $('sheet').classList.remove('show'); $('scrim').classList.remove('show'); }
+const loadingHtml = '<div class="skel" style="height:60px;margin-top:6px"></div><div class="skel" style="height:60px;margin-top:8px"></div>';
+
+async function openInspect(file) {
+  openSheet('Certificates', loadingHtml); await nextFrame();
+  const r = await exec('sh ' + G + ' inspect \'' + file.replace(/'/g, "'\\''") + '\' 2>&1');
+  let certs = [], cur = null, notes = [], result = '';
+  for (const l of r.stdout.split('\n')) {
+    let m;
+    if ((m = l.match(/^\s+key (\d+) cert (\d+) \((\w+)\)/))) { cur = { key: m[1], n: m[2], role: m[3] }; certs.push(cur); }
+    else if (cur && (m = l.match(/^\s+(subject|issuer|valid|serial):\s+(.*)$/))) cur[m[1]] = m[2];
+    else if ((m = l.match(/^\s+(key \d+: .*|note: .*)$/))) notes.push(m[1]);
+    else if (/^RESULT:/.test(l)) result = l.replace(/^RESULT:\s*/, '');
+  }
+  const okRes = /^VALID/.test(result);
+  let html = '<div class="banner ' + (okRes ? 'ok' : 'bad') + '">' + (okRes ? '✓ ' : '✕ ') + esc(result.replace(/^(VALID|INVALID) - /, '') || 'No result') + '</div>';
+  const multiKey = certs.some(x => x.key !== '1');
+  certs.forEach((c, i) => {
+    const cn = (c.subject || '').match(/CN=([^,]+)/) || (c.subject || '').match(/serialNumber=([^,]+)/);
+    const last = i === certs.length - 1 || certs[i + 1].key !== c.key;
+    const role = c.role === 'leaf' ? 'Device certificate' : last ? 'Root' : 'Intermediate';
+    if (i && certs[i - 1].key === c.key) html += '<div class="chain-line"></div>';
+    html += '<div class="cert"><span class="chip ' + (c.role === 'leaf' ? 'acc' : '') + '">' + role + (multiKey ? ' · key ' + c.key : '') + '</span>' +
+      '<div class="cn">' + esc(cn ? cn[1] : c.subject) + '</div>' +
+      '<div><span class="l">Issued by </span>' + esc(c.issuer) + '</div>' +
+      '<div><span class="l">Valid </span>' + esc(c.valid) + '</div>' +
+      '<div class="mono" style="margin-top:4px;color:var(--dim)">' + esc(c.serial) + '</div></div>';
+  });
+  if (notes.length) html += '<ul class="events">' + notes.map(n => '<li><span class="ev-i ' + (/matches/.test(n) ? 'ev-ok">✓' : 'ev-info">•') +
+    '</span><span>' + esc(n.replace(/^key \d+: /, '').replace(/^\w/, ch => ch.toUpperCase())) + '</span></li>').join('') + '</ul>';
+  if (!certs.length) html += '<pre>' + esc(r.stdout || r.stderr) + '</pre>';
+  openSheet('Certificates', html);
 }
-async function toggleDaemon() {
-  if (S && S.daemon) await exec('sh ' + G + ' stop');
-  else await exec('sh ' + G + ' start');
-  setTimeout(refresh, 1500);
+
+async function openEnv() {
+  openSheet('Environment', loadingHtml); await nextFrame();
+  const r = await exec('sh ' + G + ' env 2>&1');
+  const rows = r.stdout.split('\n').map(l => l.match(/^\s+([a-z]+):\s*(.*)$/)).filter(Boolean);
+  openSheet('Environment', '<div class="kv">' + rows.map(m => '<div>' + esc(m[1]) + '</div><div class="' + (/MISSING|NOT FOUND/.test(m[2]) ? 'miss' : '') + '">' +
+    esc(m[2]) + '</div>').join('') + '</div><p class="confirm-text" style="margin-top:12px">' + esc(r.stdout.split('\n')[0] || r.stderr) + '</p>');
 }
+
+async function openLog() {
+  openSheet('Activity log', loadingHtml); await nextFrame();
+  const r = await exec('tail -n 150 ' + SD + '/guard.log 2>/dev/null');
+  const html = r.stdout.trim().split('\n').filter(Boolean).reverse().map(l => {
+    const c = /result: VALID|installing|restoring/i.test(l) ? 'g' : /NO VALID|FAILED|giving up|detaching/i.test(l) ? 'r' :
+              /rejected|invalid|REVOKED|warn|unusable|failed/i.test(l) ? 'y' : /=== check|daemon started/.test(l) ? 'h' : '';
+    return '<div class="logline ' + c + '">' + esc(l.replace(/^\d{4}-(\d\d-\d\d) /, '$1 ')) + '</div>';
+  }).join('') || '<div class="empty">The log is empty.</div>';
+  openSheet('Activity log', '<p class="confirm-text" style="margin:0 0 6px">Newest first</p>' + html);
+}
+
+function confirmRollback() {
+  openSheet('Roll back keybox?', '<p class="confirm-text">This puts the previously installed keybox back, but only if it\'s still valid. ' +
+    'Expired or revoked backups are refused, so this can\'t break integrity.</p>' +
+    '<div class="job-actions"><button class="secondary" onclick="closeSheet()">Cancel</button>' +
+    '<button class="primary" style="background:var(--bad)" onclick="closeSheet();runJob(\'rollback\')">Roll back</button></div>');
+}
+
+async function toggleWatcher() {
+  const on = S && S.daemon;
+  $('btnWatcher').disabled = true; $('btnWatcher').textContent = on ? 'Stopping…' : 'Starting…';
+  await nextFrame();
+  await exec('sh ' + G + (on ? ' stop' : ' start'));
+  toast(on ? 'Watcher stopped - keyboxes won\'t be checked in the background' : 'Watcher started');
+  $('btnWatcher').disabled = false; refresh();
+}
+
 async function saveCfg() {
-  const v = id => document.getElementById(id);
+  const v = id => $(id);
   const lines = [
     '# Written by the Integrity Keybox Guard WebUI',
     'AUTO_DOWNLOAD=' + (v('AUTO_DOWNLOAD').checked ? 1 : 0),
@@ -180,19 +510,16 @@ async function saveCfg() {
     'PREFETCH_HOURS=' + Math.max(1, Math.min(240, parseInt(v('PREFETCH_HOURS').value) || 36)),
     'CHECK_INTERVAL=' + 60 * Math.max(5, Math.min(1440, parseInt(v('CHECK_INTERVAL').value) || 30)),
   ];
-  // Keep any hand-written extra settings, replace the managed keys.
   const keys = 'AUTO_DOWNLOAD|NOTIFY|ARCHIVE_DEAD|PREFETCH_HOURS|CHECK_INTERVAL';
-  const cmd = "f=" + SD + "/guard.conf; { grep -vE '^(" + keys + ")=|^# Written by' \"$f\" 2>/dev/null; printf '%s\\n' " +
-    lines.map(l => "'" + l + "'").join(' ') + "; } > \"$f.tmp\" && mv \"$f.tmp\" \"$f\" && " +
-    "sh " + G + " stop >/dev/null; sh " + G + " start";
-  await exec(cmd);
-  out('Settings saved; watcher restarted.');
-  setTimeout(refresh, 1500);
+  toast('Saving…'); await nextFrame();
+  await exec("f=" + SD + "/guard.conf; { grep -vE '^(" + keys + ")=|^# Written by' \"$f\" 2>/dev/null; printf '%s\\n' " +
+    lines.map(l => "'" + l + "'").join(' ') + "; } > \"$f.tmp\" && mv \"$f.tmp\" \"$f\" && sh " + G + " stop >/dev/null; sh " + G + " start");
+  toast('Settings saved - watcher restarted'); refresh();
 }
 
 refresh();
-timer = setInterval(tick, 1000);
-setInterval(refresh, 30000);
+setInterval(tick, 1000);
+setInterval(() => { if (!job) refresh(); }, 30000);
 </script>
 </body>
 </html>

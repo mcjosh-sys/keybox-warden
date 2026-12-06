@@ -44,6 +44,7 @@ PIDFILE=$STATE_DIR/daemon.pid
 REVOCATION_CACHE=$STATE_DIR/attestation_status.json
 GITHUB_KB=$STATE_DIR/github_keybox.xml
 REMOVED_TARGETS=$STATE_DIR/removed_targets
+JOB_DIR=$STATE_DIR/job
 WARNED=$STATE_DIR/warned
 KEY_URL=https://raw.githubusercontent.com/Yurii0307/yurikey/main/key
 STATUS_URL=https://android.googleapis.com/attestation/status
@@ -160,7 +161,7 @@ TMPROOT="$STATE_DIR/.tmp.$$"
 LOCKDIR="$STATE_DIR/.lockdir"
 __LOCKED=0
 cleanup() {
-  rm -rf "$TMPROOT"
+  rm -rf "$TMPROOT" "$TMPROOT.cands"
   [ "$__LOCKED" = "1" ] && [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCKDIR"
 }
 trap cleanup EXIT
@@ -172,6 +173,30 @@ log() {
   [ "$QUIET" = "1" ] || echo "$__ll"
   [ "$DRY_RUN" = "1" ] && return 0
   echo "$__ll" >>"$LOG" 2>/dev/null
+}
+
+# WebUI job hooks (set only when run as a WebUI job; no-ops otherwise).
+progress() { # pct "stage text"
+  [ -n "$PROGRESS_FILE" ] || return 0
+  printf '%s|%s\n' "$1" "$2" >"$PROGRESS_FILE.tmp" 2>/dev/null && mv -f "$PROGRESS_FILE.tmp" "$PROGRESS_FILE"
+}
+event() { # ok|change|warn|bad|info "text"
+  [ -n "$EVENTS_FILE" ] || return 0
+  printf '%s|%s\n' "$1" "$2" >>"$EVENTS_FILE" 2>/dev/null
+}
+short_reason() { # long KB_REASON -> short human phrase
+  case "$1" in
+    REVOKED*) echo "revoked by Google" ;;
+    expired*) echo "expired" ;;
+    "broken chain"*) echo "broken certificate chain" ;;
+    *"does not match"*) echo "private key doesn't match its certificate" ;;
+    "not a keybox") echo "not a keybox file" ;;
+    software*) echo "software-only (AOSP) keybox" ;;
+    "cannot parse"*|"no private key"|*"too short"*) echo "corrupt or incomplete file" ;;
+    "not yet valid"*) echo "not valid yet (check the clock)" ;;
+    missing*) echo "missing" ;;
+    *) echo "$1" | cut -c1-70 ;;
+  esac
 }
 
 rotate_log() {
@@ -263,14 +288,21 @@ kb_label() { # short human label
 refresh_revocation() { # $1=force(1)
   [ "$CHECK_REVOCATION" = "1" ] || return 0
   [ "$DRY_RUN" = "1" ] && [ -s "$REVOCATION_CACHE" ] && return 0
+  if [ "$1" != "1" ] && [ -s "$REVOCATION_CACHE" ] && ! older_than_min "$REVOCATION_CACHE" "$REVOCATION_MAX_AGE_MIN"; then
+    __age=$(( ( $(now_epoch) - $($BB stat -c %Y "$REVOCATION_CACHE" 2>/dev/null || now_epoch) ) / 60 ))
+    event ok "Google's revocation list is up to date (fetched $( [ "$__age" -lt 60 ] && echo "${__age} min" || echo "$((__age / 60)) h") ago)"
+  fi
   if [ "$1" = "1" ] || older_than_min "$REVOCATION_CACHE" "$REVOCATION_MAX_AGE_MIN"; then
     _rt="$TMPROOT/status.json"; mkdir -p "$TMPROOT"
     if download "$STATUS_URL" "$_rt" && grep -q '"entries"' "$_rt" 2>/dev/null; then
       [ "$DRY_RUN" = "1" ] && REVOCATION_CACHE="$_rt" || mv -f "$_rt" "$REVOCATION_CACHE"
+      event ok "Downloaded Google's latest revocation list"
     elif [ -s "$REVOCATION_CACHE" ]; then
+      event warn "Couldn't refresh Google's revocation list (offline?) - used the cached copy"
       log "revocation: refresh failed, using cached list ($( $BB stat -c %y "$REVOCATION_CACHE" 2>/dev/null | cut -c1-16))"
     else
       log "revocation: list unavailable (offline?) - revocation not checked"
+      event warn "Google's revocation list is unavailable (offline?) - revocation not checked"
     fi
   fi
 }
@@ -398,8 +430,10 @@ ensure_targets() {
     _line=${_line:-$_p}
     log "target.txt: restoring $_line"
     [ "$DRY_RUN" = "1" ] || echo "$_line" >>"$TS_DIR/target.txt"
-    CHANGED=1; KB_CHANGED=1
+    CHANGED=1; KB_CHANGED=1; __restored=1
   done
+  [ "$__restored" = "1" ] && event change "Re-attached Play services to TrickyStore"
+  __restored=0
   [ "$DRY_RUN" = "1" ] || rm -f "$REMOVED_TARGETS"
 }
 
@@ -415,8 +449,10 @@ remove_targets() {
         cat "$TS_DIR/target.txt.tmp" >"$TS_DIR/target.txt"
       rm -f "$TS_DIR/target.txt.tmp"
     fi
-    CHANGED=1; KB_CHANGED=1
+    CHANGED=1; KB_CHANGED=1; __detached=1
   done
+  [ "$__detached" = "1" ] && event bad "Detached Play services from TrickyStore (BASIC-only safe mode)"
+  __detached=0
 }
 
 # ---------------------------------------------------------------- PIF sync --
@@ -424,6 +460,7 @@ sync_pif() {
   if [ ! -s "$PIF_CANON" ]; then
     [ -s "$GUARD_DIR/config/pif.prop" ] || return 0
     log "pif: seeding canonical config from module template"
+    event change "Created pif.prop from the bundled Pixel template"
     [ "$DRY_RUN" = "1" ] || cp "$GUARD_DIR/config/pif.prop" "$PIF_CANON"
     CHANGED=1
   fi
@@ -432,6 +469,7 @@ sync_pif() {
     _k=${_kv%%=*}
     grep -qx "$_kv" "$PIF_CANON" 2>/dev/null && continue
     log "pif: enforcing $_kv"
+    event change "Set $_kv in pif.prop"
     if [ "$DRY_RUN" != "1" ]; then
       if grep -q "^$_k=" "$PIF_CANON"; then sed -i "s/^$_k=.*/$_kv/" "$PIF_CANON"; else echo "$_kv" >>"$PIF_CANON"; fi
     fi
@@ -439,6 +477,7 @@ sync_pif() {
   done
   if [ -d "$PIF_MODULE_DIR" ] && ! cmp -s "$PIF_CANON" "$PIF_MODULE_DIR/pif.prop" 2>/dev/null; then
     log "pif: syncing module copy"
+    event change "Synced pif.prop to the PlayIntegrityFix module"
     [ "$DRY_RUN" = "1" ] || cp "$PIF_CANON" "$PIF_MODULE_DIR/pif.prop"
     CHANGED=1
   fi
@@ -457,6 +496,7 @@ boot=$_patch
 vendor=$_patch"
     if [ "$(cat "$TS_DIR/security_patch.txt" 2>/dev/null)" != "$_want" ]; then
       log "patch: TrickyStore security_patch -> boot/vendor $_patch (system=${_sys:-prop})"
+      event change "Aligned TrickyStore security patch to $_patch"
       [ "$DRY_RUN" = "1" ] || printf '%s\n' "$_want" >"$TS_DIR/security_patch.txt"
       CHANGED=1
     fi
@@ -475,6 +515,7 @@ delete_rom_spoof() {
   _out=$(content query --uri content://settings/secure/spoof_pif_config 2>/dev/null)
   case "$_out" in ""|*"No result"*) return 0 ;; esac
   log "rom: deleting competing secure/spoof_pif_config"
+  event change "Removed the ROM's competing Pixel spoof setting"
   [ "$DRY_RUN" = "1" ] || content delete --user 0 --uri content://settings/secure --where "name='spoof_pif_config'" >/dev/null 2>&1
   CHANGED=1
 }
@@ -482,10 +523,14 @@ delete_rom_spoof() {
 # --------------------------------------------------------- keybox install --
 backup_keybox() {
   [ -f "$TS_DIR/keybox.xml" ] || return 0
-  cp "$TS_DIR/keybox.xml" "$TS_DIR/keybox.xml.bak" 2>/dev/null
+  # Only a keybox that was valid becomes the rollback target; junk being replaced
+  # (e.g. TrickyStore's expired default "sw" keybox after a reinstall) must not
+  # overwrite a good backup. History in backups/ keeps everything, labelled.
+  _bvalid="${inst_valid:-1}"
+  [ "$_bvalid" = "1" ] && cp "$TS_DIR/keybox.xml" "$TS_DIR/keybox.xml.bak" 2>/dev/null
   mkdir -p "$STATE_DIR/backups"
   _id=$(sed -n 's/.*DeviceID="\([^"]*\)".*/\1/p' "$TS_DIR/keybox.xml" | head -n 1)
-  _bn="$(date +%Y%m%d-%H%M%S)-$(kb_label "$_id" | tr -c 'A-Za-z0-9\n' '_').xml"
+  _bn="$(date +%Y%m%d-%H%M%S)-$(kb_label "$_id" | tr -c 'A-Za-z0-9\n' '_')$( [ "$_bvalid" = "1" ] || echo "-invalid").xml"
   cp "$TS_DIR/keybox.xml" "$STATE_DIR/backups/$_bn" 2>/dev/null && chmod 600 "$STATE_DIR/backups/$_bn"
   # keep the 8 newest
   ls -1t "$STATE_DIR/backups"/*.xml 2>/dev/null | tail -n +9 | while read -r _o; do rm -f "$_o"; done
@@ -498,6 +543,8 @@ install_keybox() { # $1=validated source
     return 0
   fi
   log "keybox: installing $(kb_label "$KB_DEVICEID") from $_src ($KB_REASON)"
+  progress 90 "Installing $(kb_label "$KB_DEVICEID")"
+  event change "Installed $(kb_label "$KB_DEVICEID") - valid until $(fmt_ts "$KB_NOTAFTER")"
   if [ "$DRY_RUN" != "1" ]; then
     backup_keybox
     cp "$_src" "$TS_DIR/keybox.xml.new" && chmod 600 "$TS_DIR/keybox.xml.new" && \
@@ -515,29 +562,34 @@ archive_dead() { # file -> move permanently-dead inbox files out of the way
   _pi=$(primary_inbox)
   case "$1" in
     "$_pi"/*)
-      mkdir -p "$_pi/rejected" 2>/dev/null && mv -f "$1" "$_pi/rejected/" 2>/dev/null && \
-        log "inbox: archived dead keybox to $_pi/rejected/$(basename "$1")" ;;
+      mkdir -p "$_pi/rejected" 2>/dev/null && mv -f "$1" "$_pi/rejected/" 2>/dev/null && {
+        log "inbox: archived dead keybox to $_pi/rejected/$(basename "$1")"
+        event info "Moved $(basename "$1") to Download/Keybox/rejected"; ARCHIVED_TO="$_pi/rejected/$(basename "$1")"; } ;;
   esac
 }
 
 fetch_github() { # downloads + validates; leaves $GITHUB_KB on success
-  [ "$DRY_RUN" = "1" ] && { log "fetch: skipped (dry run)"; return 1; }
+  [ "$DRY_RUN" = "1" ] && { log "fetch: skipped (dry run)"; event info "GitHub download skipped (dry run)"; return 1; }
+  progress 30 "Downloading Yurikey's latest keybox from GitHub"
   mkdir -p "$TMPROOT"; _raw="$TMPROOT/key.raw"; _dec="$TMPROOT/key.xml"
   touch "$STATE_DIR/.last_fetch"
   log "fetch: downloading Yurikey GitHub key"
-  download "$KEY_URL" "$_raw" || { log "fetch: download failed"; return 1; }
+  download "$KEY_URL" "$_raw" || { log "fetch: download failed"; event warn "Couldn't download Yurikey's GitHub keybox (offline?)"; return 1; }
   if grep -q AndroidAttestation "$_raw" 2>/dev/null; then cp "$_raw" "$_dec"
   else $BB base64 -d "$_raw" >"$_dec" 2>/dev/null || tr -d '\r\n ' <"$_raw" | $BB base64 -d >"$_dec" 2>/dev/null; fi
   if validate_keybox "$_dec"; then
     if [ -s "$GITHUB_KB" ] && [ "$(sha "$_dec")" = "$(sha "$GITHUB_KB")" ]; then
       log "fetch: GitHub key unchanged ($(kb_label "$KB_DEVICEID"), $KB_REASON)"
+      event ok "Yurikey's GitHub keybox is $(kb_label "$KB_DEVICEID") - already downloaded"
     else
       cp "$_dec" "$GITHUB_KB" && chmod 600 "$GITHUB_KB"
       log "fetch: GitHub key valid: $(kb_label "$KB_DEVICEID") ($KB_REASON)"
+      event ok "Downloaded $(kb_label "$KB_DEVICEID") from Yurikey's GitHub"
     fi
     return 0
   fi
   log "fetch: GitHub key unusable: $KB_REASON"
+  event warn "Yurikey's GitHub keybox is unusable: $(short_reason "$KB_REASON")"
   return 1
 }
 
@@ -547,6 +599,7 @@ kill_google() {
     kill -9 "$_p" 2>/dev/null
   done
   log "restarted Play Integrity processes (gms.unstable, vending)"
+  event change "Restarted Play Integrity services so the change applies now"
 }
 
 set_description() {
@@ -581,29 +634,80 @@ EOF
   mv -f "$STATE_ENV.tmp" "$STATE_ENV"
 }
 
+write_result() { # state label expiry_ts seconds_left
+  [ -n "$RESULT_FILE" ] || return 0
+  cat >"$RESULT_FILE" <<EOF
+state=$1
+label=$2
+expiry=$(fmt_ts "$3")
+left=$( [ -n "$4" ] && fmt_left "$4")
+changed=$CHANGED
+keybox_changed=$KB_CHANGED
+dry=$DRY_RUN
+EOF
+}
+
+# Candidate verdict cache for the WebUI (json mode reads it instead of
+# re-validating every keybox on each dashboard refresh).
+cand_record() { # file valid(true|false) - uses current KB_* vars
+  _ep=0; [ -n "$KB_NOTAFTER" ] && _ep=$(to_epoch "$KB_NOTAFTER")
+  printf '%s\t{"file":%s,"label":%s,"gen":%s,"valid":%s,"installed":@INST@,"expiryEpoch":%s,"reason":%s,"short":%s}\n' \
+    "$(sha "$1")" "$(json_str "$1")" "$(json_str "$(kb_label "$KB_DEVICEID")")" "${KB_GEN:-0}" "$2" "$_ep" \
+    "$(json_str "$KB_REASON")" "$(json_str "$( [ "$2" = true ] && echo "valid until $(fmt_ts "$KB_NOTAFTER")" || short_reason "$KB_REASON")")" \
+    >>"$TMPROOT.cands" 2>/dev/null
+}
+write_cand_cache() {
+  [ "$DRY_RUN" = "1" ] && { rm -f "$TMPROOT.cands"; return 0; }
+  [ -f "$TMPROOT.cands" ] || return 0
+  _isha=$(sha "$TS_DIR/keybox.xml")
+  {
+    printf '['
+    _first=1
+    while IFS='	' read -r _s _j; do
+      [ "$_first" = "1" ] || printf ','
+      _first=0
+      if [ "$_s" = "$_isha" ]; then printf '%s' "$_j" | sed 's/@INST@/true/'; else printf '%s' "$_j" | sed 's/@INST@/false/'; fi
+    done <"$TMPROOT.cands"
+    printf ']\n'
+  } >"$STATE_DIR/candidates.json.tmp" && mv -f "$STATE_DIR/candidates.json.tmp" "$STATE_DIR/candidates.json"
+  rm -f "$TMPROOT.cands"
+}
+
 # --------------------------------------------------------------------- main --
 run_check() {
   rotate_log
   log "=== check (dry=$DRY_RUN${WHY:+ trigger=$WHY}, root=$ROOT_IMPL) ==="
+  progress 5 "Syncing Play Integrity Fix config"
   sync_pif
   [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && delete_rom_spoof
 
   if ! clock_sane; then
     log "clock not set yet ($(date -u)); skipping keybox decisions"
+    event warn "The system clock isn't set yet - keybox checks skipped"
     write_state unknown "" 0 ""
+    write_result unknown "" "" ""
     return 0
   fi
 
   _force_fetch=0; [ "$MODE" = "fetch" ] && _force_fetch=1
+  progress 12 "Checking Google's revocation list"
   refresh_revocation "$_force_fetch"
 
+  progress 22 "Validating the installed keybox"
+  : >"$TMPROOT.cands" 2>/dev/null || mkdir -p "$TMPROOT"
   inst_valid=0; inst_na=""; inst_id=""; inst_num=0; inst_sha=""
   if validate_keybox "$TS_DIR/keybox.xml"; then
     inst_valid=1; inst_na="$KB_NOTAFTER"; inst_id="$KB_DEVICEID"; inst_num=$KB_GEN
     inst_sha=$(sha "$TS_DIR/keybox.xml")
     log "installed: $(kb_label "$inst_id") $KB_REASON"
+    event ok "Installed keybox $(kb_label "$inst_id") is valid until $(fmt_ts "$inst_na")"
+    cand_record "$TS_DIR/keybox.xml" true
   else
     log "installed keybox invalid: $KB_REASON"
+    if [ -s "$TS_DIR/keybox.xml" ]; then
+      event bad "Installed keybox $(kb_label "$KB_DEVICEID") is unusable: $(short_reason "$KB_REASON")"
+      cand_record "$TS_DIR/keybox.xml" false
+    else event bad "No keybox is installed in TrickyStore"; fi
   fi
 
   # Proactive GitHub fetch: nothing valid, or installed expires soon.
@@ -624,23 +728,33 @@ run_check() {
 
   best_file=""; best_na=""; best_id=""; best_num=0
   _cands=$(list_candidates)
+  _ncand=$(printf '%s\n' "$_cands" | grep -c .); _icand=0; _nok=0; _nbad=0
   _ifs="$IFS"; IFS='
 '
   for _f in $_cands; do
     IFS="$_ifs"
+    _icand=$((_icand + 1))
+    progress $((35 + 50 * _icand / (_ncand + 1))) "Checking keybox $_icand of $_ncand ($(basename "$_f"))"
     if validate_keybox "$_f"; then
+      _nok=$((_nok + 1)); cand_record "$_f" true
       log "candidate ok: $_f ($(kb_label "$KB_DEVICEID"), gen=$KB_GEN, $KB_REASON)"
       if [ -z "$best_file" ] || [ "$KB_GEN" -gt "$best_num" ] || { [ "$KB_GEN" -eq "$best_num" ] && [ "$KB_NOTAFTER" \> "$best_na" ]; }; then
         best_file="$_f"; best_na="$KB_NOTAFTER"; best_id="$KB_DEVICEID"; best_num="$KB_GEN"
       fi
     else
       log "candidate rejected: $_f ($KB_REASON)"
-      archive_dead "$_f"
+      _nbad=$((_nbad + 1))
+      event warn "Rejected $(basename "$_f"): $(short_reason "$KB_REASON")"
+      ARCHIVED_TO=""; archive_dead "$_f"
+      cand_record "${ARCHIVED_TO:-$_f}" false
     fi
     IFS='
 '
   done
   IFS="$_ifs"
+  [ "$_ncand" -gt 0 ] && event info "Scanned $_ncand keybox file(s): $_nok valid, $_nbad rejected"
+  [ "$_ncand" -eq 0 ] && event info "No keybox files in Download/Keybox or Telegram"
+  progress 88 "Deciding which keybox to use"
 
   st_id=""; st_na=""; st_num=0; _was_safe=0
   [ -s "$REMOVED_TARGETS" ] && _was_safe=1
@@ -657,6 +771,7 @@ run_check() {
     fi
   elif [ "$inst_valid" = "1" ]; then
     [ -n "$best_file" ] && log "keeping installed $(kb_label "$inst_id") (gen=$inst_num) over $(kb_label "$best_id") (gen=$best_num)"
+    [ -n "$best_file" ] && [ "$best_num" -lt "$inst_num" ] && event info "Kept $(kb_label "$inst_id") - it's newer than anything in the inbox"
     st_id="$inst_id"; st_na="$inst_na"; st_num=$inst_num
   fi
 
@@ -669,6 +784,7 @@ run_check() {
     [ "$_was_safe" = "1" ] && notify safe "Play services re-attached" "Valid keybox $_label is installed - STRONG integrity should be back after a re-check."
     expiry_warnings "$(sha "$TS_DIR/keybox.xml")" "$_left" "$_label" "$st_na"
     write_state valid "$_label" "$st_num" "$st_na"
+    write_result valid "$_label" "$st_na" "$_left"
     _icon="🟢"; [ "$_left" -lt 86400 ] && _icon="🟡"
     set_description "$_icon $_label · expires $(fmt_ts "$st_na") ($(fmt_left "$_left")) · checked $(date '+%m-%d %H:%M') | Validates/installs keyboxes from Download/Keybox, auto-fetches Yurikey, syncs PIF + patch, BASIC-only safe mode when no valid keybox."
   else
@@ -678,6 +794,7 @@ run_check() {
     [ "$_was_safe" = "1" ] || notify safe "No valid keybox - BASIC-only mode" \
       "The installed keybox is expired/revoked. Play services were detached from TrickyStore to keep BASIC integrity. Drop a new YurikeyXX.xml into Download/Keybox to restore STRONG."
     write_state safe "" 0 ""
+    write_result safe "" "" ""
     set_description "🔴 No valid keybox - BASIC-only safe mode · checked $(date '+%m-%d %H:%M') | Drop a fresh YurikeyXX.xml into Download/Keybox; it is installed automatically."
   fi
 
@@ -687,6 +804,8 @@ checked=$(date '+%Y-%m-%d %H:%M:%S') mode=$MODE dry=$DRY_RUN changed=$CHANGED"
   log "result: $final_state - $verdict_hint (changed=$CHANGED)"
   [ "$DRY_RUN" = "1" ] || printf '%s\n' "$_status" >"$STATUS" 2>/dev/null
   [ "$KB_CHANGED" = "1" ] && [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && kill_google
+  write_cand_cache
+  progress 100 "Done"
   [ "$QUIET" = "1" ] || echo "$_status"
 }
 
@@ -706,8 +825,11 @@ with_lock() {
     fi
     if [ "$__waited" -ge 120 ]; then
       log "another check (pid ${__holder:-?}) is still running after 120s; giving up"
+      event bad "Another check has been running for over 2 minutes - try again shortly"
+      [ -n "$RESULT_FILE" ] && echo "state=error" >"$RESULT_FILE"
       return 1
     fi
+    progress 2 "Waiting for the watcher's check to finish"
     [ "$__waited" = "0" ] && [ "$QUIET" != "1" ] && echo "- waiting for running check (pid ${__holder:-?})..."
     sleep 2; __waited=$((__waited + 2))
   done
@@ -790,8 +912,17 @@ run_json() {
   printf '"status":%s,' "$(json_str "$(cat "$STATUS" 2>/dev/null | head -n 1)")"
   printf '"config":{"AUTO_DOWNLOAD":%s,"NOTIFY":%s,"ARCHIVE_DEAD":%s,"PREFETCH_HOURS":%s,"CHECK_INTERVAL":%s},' \
     "$(json_str "$AUTO_DOWNLOAD")" "$(json_str "$NOTIFY")" "$(json_str "$ARCHIVE_DEAD")" "$(json_str "$PREFETCH_HOURS")" "$(json_str "$CHECK_INTERVAL")"
+  _busy=0; [ -d "$LOCKDIR" ] && kill -0 "$(cat "$LOCKDIR/pid" 2>/dev/null)" 2>/dev/null && _busy=1
+  _job=none; if [ -d "$JOB_DIR" ]; then
+    if [ -f "$JOB_DIR/exit" ]; then _job=done; elif kill -0 "$(cat "$JOB_DIR/pid" 2>/dev/null)" 2>/dev/null; then _job=running; fi
+  fi
+  printf '"busy":%s,"job":%s,' "$_busy" "$(json_str "$_job")"
+  if [ -s "$STATE_DIR/candidates.json" ] && [ "$STATE_DIR/candidates.json" -nt "$TS_DIR/keybox.xml" ]; then
+    printf '"candidatesCached":true,"candidates":'; cat "$STATE_DIR/candidates.json" | tr -d '\n'; printf '}\n'
+    return 0
+  fi
   _inst=""; [ -s "$TS_DIR/keybox.xml" ] && _inst=$(sha "$TS_DIR/keybox.xml")
-  printf '"candidates":['
+  printf '"candidatesCached":false,"candidates":['
   _first=1
   { echo "$TS_DIR/keybox.xml"; list_candidates; } | while read -r _f; do
     [ -f "$_f" ] || continue
@@ -800,8 +931,9 @@ run_json() {
     _isinst=false; [ "$(sha "$_f")" = "$_inst" ] && _isinst=true
     [ "$_first" = "1" ] || printf ','
     _first=0
-    printf '{"file":%s,"label":%s,"gen":%s,"valid":%s,"installed":%s,"expiryEpoch":%s,"reason":%s}' \
-      "$(json_str "$_f")" "$(json_str "$(kb_label "$KB_DEVICEID")")" "${KB_GEN:-0}" "$_ok" "$_isinst" "$_ep" "$(json_str "$KB_REASON")"
+    printf '{"file":%s,"label":%s,"gen":%s,"valid":%s,"installed":%s,"expiryEpoch":%s,"reason":%s,"short":%s}' \
+      "$(json_str "$_f")" "$(json_str "$(kb_label "$KB_DEVICEID")")" "${KB_GEN:-0}" "$_ok" "$_isinst" "$_ep" "$(json_str "$KB_REASON")" \
+      "$(json_str "$( [ "$_ok" = true ] && echo "valid until $(fmt_ts "$KB_NOTAFTER")" || short_reason "$KB_REASON")")"
   done
   printf ']}\n'
 }
@@ -835,10 +967,17 @@ run_rollback() {
   _b="$TS_DIR/keybox.xml.bak"
   if validate_keybox "$_b"; then
     log "rollback: restoring $(kb_label "$KB_DEVICEID") ($KB_REASON)"
+    progress 50 "Restoring $(kb_label "$KB_DEVICEID")"
+    __rl="$(kb_label "$KB_DEVICEID")"; __rn="$KB_NOTAFTER"
     install_keybox "$_b"
     [ "$KB_CHANGED" = "1" ] && kill_google
+    [ "$KB_CHANGED" = "1" ] || event info "The previous keybox is already the installed one"
+    [ -n "$RESULT_FILE" ] && printf 'state=rolledback\nlabel=%s\nexpiry=%s\nchanged=%s\n' "$__rl" "$(fmt_ts "$__rn")" "$KB_CHANGED" >"$RESULT_FILE"
+    progress 100 "Done"
   else
     log "rollback: previous keybox not usable: $KB_REASON"
+    event bad "The previous keybox can't be used: $(short_reason "$KB_REASON")"
+    [ -n "$RESULT_FILE" ] && printf 'state=rollback_failed\nreason=%s\n' "$(short_reason "$KB_REASON")" >"$RESULT_FILE"
     return 1
   fi
 }
@@ -860,6 +999,25 @@ case "$MODE" in
       sleep 1; daemon_running && echo "watcher started (pid $(cat "$PIDFILE"))" || echo "watcher starting"
     fi ;;
   stop) stop_daemons; echo "daemon stopped" ;;
+  job)
+    # Start a WebUI job in the background and return immediately; the WebUI
+    # polls $JOB_DIR (progress, events, result, output, exit).
+    if [ -d "$JOB_DIR" ] && [ ! -f "$JOB_DIR/exit" ] && kill -0 "$(cat "$JOB_DIR/pid" 2>/dev/null)" 2>/dev/null; then
+      echo busy; exit 0
+    fi
+    case "$ARG" in
+      dry) __jm=action; __jd=1 ;;
+      action|fetch|rollback) __jm=$ARG; __jd=0 ;;
+      *) echo "usage: $0 job action|fetch|dry|rollback"; exit 2 ;;
+    esac
+    rm -rf "$JOB_DIR"; mkdir -p "$JOB_DIR"
+    echo "$ARG" >"$JOB_DIR/kind"; date +%s >"$JOB_DIR/started"; echo "0|Starting" >"$JOB_DIR/progress"
+    : >"$JOB_DIR/events"
+    DRY_RUN=$__jd PROGRESS_FILE="$JOB_DIR/progress" EVENTS_FILE="$JOB_DIR/events" RESULT_FILE="$JOB_DIR/result" \
+      $BB setsid nohup sh -c 'echo $$ >"$3/pid"; sh "$1" "$2" >"$3/output" 2>&1; echo $? >"$3/exit"' _ "$SELF" "$__jm" "$JOB_DIR" \
+      </dev/null >/dev/null 2>&1 &
+    __i=0; while [ ! -s "$JOB_DIR/pid" ] && [ "$__i" -lt 20 ]; do sleep 0.1 2>/dev/null || sleep 1; __i=$((__i + 1)); done
+    echo started ;;
   rollback) with_lock run_rollback ;;
   daemon-run) MODE=daemon; with_lock run_check ;;
   *) with_lock run_check ;;
