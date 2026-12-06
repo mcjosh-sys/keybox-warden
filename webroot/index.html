@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Integrity Keybox Guard</title>
+<style>
+  :root { --bg:#0f1115; --card:#181b22; --line:#2a2f3a; --fg:#e8eaf0; --dim:#9aa3b2;
+          --ok:#3ecf72; --warn:#f2b84b; --bad:#ef5b5b; --accent:#5b9cff; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: var(--bg); color: var(--fg); }
+  h1 { font-size: 19px; margin: 0 0 2px; }
+  .sub { color: var(--dim); font-size: 12px; margin-bottom: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  .hero { display: flex; align-items: center; gap: 14px; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; background: var(--dim); box-shadow: 0 0 12px currentColor; }
+  .state { font-size: 18px; font-weight: 650; }
+  .count { font-size: 30px; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 6px; }
+  .meta { color: var(--dim); font-size: 12px; line-height: 1.6; margin-top: 6px; }
+  .badge { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); margin-right: 6px; color: var(--dim); }
+  .badge.ok { color: var(--ok); border-color: #285c3c; } .badge.bad { color: var(--bad); border-color: #6b2b2b; }
+  .kb { border-top: 1px solid var(--line); padding: 10px 0; font-size: 13px; }
+  .kb:first-of-type { border-top: 0; }
+  .kb b { font-size: 14px; }
+  .kb .why { color: var(--dim); font-size: 12px; word-break: break-word; margin-top: 3px; }
+  .file { color: var(--dim); font-size: 11px; word-break: break-all; }
+  .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+  button { background: #22406e; color: #fff; border: 0; padding: 10px 13px; border-radius: 10px; font-size: 13px; }
+  button.alt { background: #262b35; } button.danger { background: #5a2626; }
+  button:disabled { opacity: .5; }
+  pre { background: #0b0d11; border: 1px solid var(--line); border-radius: 10px; padding: 10px; white-space: pre-wrap;
+        word-break: break-word; font-size: 11.5px; max-height: 50vh; overflow: auto; margin: 10px 0 0; }
+  label.row { display: flex; justify-content: space-between; align-items: center; padding: 7px 0; font-size: 13px; border-top: 1px solid var(--line); }
+  label.row:first-of-type { border-top: 0; }
+  label.row small { display: block; color: var(--dim); font-size: 11px; }
+  input[type=number] { width: 70px; background: #0b0d11; color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 5px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 8px; }
+</style>
+</head>
+<body>
+<h1>Integrity Keybox Guard</h1>
+<div class="sub">Drop a fresh <b>YurikeyXX.xml</b> into <b>Download/Keybox</b> — the watcher validates and installs it within about a minute.</div>
+
+<div class="card">
+  <div class="hero"><div class="dot" id="dot"></div><div class="state" id="state">Loading…</div></div>
+  <div class="count" id="count"></div>
+  <div class="meta" id="meta"></div>
+</div>
+
+<div class="card">
+  <h2>Actions</h2>
+  <div class="btns">
+    <button onclick="act('action')">Check now</button>
+    <button onclick="act('fetch')">Fetch from GitHub</button>
+    <button class="alt" onclick="inspect()">Inspect installed</button>
+    <button class="alt" onclick="act('dry')">Dry run</button>
+    <button class="alt" onclick="showLog()">Log</button>
+    <button class="alt" id="dbtn" onclick="toggleDaemon()">Watcher</button>
+    <button class="danger" onclick="if(confirm('Reinstall the previous keybox (only if still valid)?')) act('rollback')">Rollback</button>
+  </div>
+  <pre id="out" style="display:none"></pre>
+</div>
+
+<div class="card">
+  <h2>Keyboxes</h2>
+  <div id="kbs"><div class="kb">Scanning…</div></div>
+</div>
+
+<div class="card">
+  <h2>Settings</h2>
+  <label class="row"><span>Auto-fetch Yurikey GitHub key<small>when nothing valid, or installed expires soon</small></span><input type="checkbox" id="AUTO_DOWNLOAD"></label>
+  <label class="row"><span>Prefetch window (hours before expiry)</span><input type="number" id="PREFETCH_HOURS" min="1" max="240"></label>
+  <label class="row"><span>Notifications<small>install, expiry warnings, safe mode</small></span><input type="checkbox" id="NOTIFY"></label>
+  <label class="row"><span>Archive dead inbox files<small>to Download/Keybox/rejected</small></span><input type="checkbox" id="ARCHIVE_DEAD"></label>
+  <label class="row"><span>Full re-check interval (minutes)</span><input type="number" id="CHECK_INTERVAL" min="5" max="1440"></label>
+  <div class="btns" style="margin-top:8px"><button onclick="saveCfg()">Save settings</button></div>
+</div>
+
+<script>
+const G = '/data/adb/modules/integrity_keybox_guard/common/keybox_guard.sh';
+const SD = '/data/adb/integrity_keybox_guard';
+const BB = '/data/adb/ksu/bin/busybox';
+let S = null, timer = null;
+
+// KernelSU WebUI bridge: ksu.exec(cmd, optionsJson, callbackName) is callback-based.
+function exec(cmd) {
+  return new Promise(resolve => {
+    if (typeof ksu === 'undefined') { resolve({ errno: 1, stdout: '', stderr: 'ksu bridge unavailable (open from KernelSU Manager)' }); return; }
+    const cb = 'kbg_cb_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
+    window[cb] = (errno, stdout, stderr) => { delete window[cb]; resolve({ errno, stdout, stderr }); };
+    try { ksu.exec(cmd, '{}', cb); } catch (e) { delete window[cb]; resolve({ errno: 1, stdout: '', stderr: String(e) }); }
+  });
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+function left(sec) {
+  if (sec <= 0) return 'expired';
+  const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60), s = Math.floor(sec % 60);
+  return (d ? d + 'd ' : '') + String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+}
+function ago(ep) {
+  if (!ep) return 'never';
+  const s = Date.now() / 1000 - ep;
+  return s < 90 ? Math.round(s) + 's ago' : s < 5400 ? Math.round(s / 60) + 'm ago' : Math.round(s / 3600) + 'h ago';
+}
+function out(text) { const o = document.getElementById('out'); o.style.display = 'block'; o.textContent = text; }
+
+function tick() {
+  if (!S) return;
+  const el = document.getElementById('count');
+  if (S.state === 'valid' && S.expiryEpoch) {
+    const sec = S.expiryEpoch - Date.now() / 1000;
+    el.textContent = left(sec);
+    el.style.color = sec < 6 * 3600 ? 'var(--bad)' : sec < 86400 ? 'var(--warn)' : 'var(--fg)';
+  } else el.textContent = '';
+}
+
+async function refresh() {
+  const r = await exec('sh ' + G + ' json');
+  try { S = JSON.parse(r.stdout); } catch (e) { document.getElementById('state').textContent = 'Error: ' + (r.stderr || r.stdout || e); return; }
+  const dot = document.getElementById('dot'), st = document.getElementById('state');
+  const sec = S.expiryEpoch - Date.now() / 1000;
+  if (S.state === 'valid') {
+    const c = sec < 86400 ? 'var(--warn)' : 'var(--ok)';
+    dot.style.background = c; dot.style.color = c;
+    st.innerHTML = esc(S.label) + ' <span style="color:var(--dim);font-weight:400">· STRONG-capable</span>';
+  } else if (S.state === 'safe') {
+    dot.style.background = 'var(--bad)'; dot.style.color = 'var(--bad)';
+    st.textContent = 'No valid keybox — BASIC-only safe mode';
+  } else { dot.style.background = 'var(--dim)'; st.textContent = 'Not checked yet'; }
+  document.getElementById('meta').innerHTML =
+    (S.expiry ? 'Expires ' + esc(S.expiry) + '<br>' : '') +
+    'Last check ' + ago(S.checkedEpoch) + ' · revocation list ' + ago(S.revocationEpoch) + '<br>' +
+    '<span class="badge ' + (S.daemon ? 'ok">watcher running' : 'bad">watcher stopped') + '</span>';
+  document.getElementById('dbtn').textContent = S.daemon ? 'Stop watcher' : 'Start watcher';
+  const kbs = document.getElementById('kbs');
+  kbs.innerHTML = (S.candidates || []).map(k => {
+    const exp = k.expiryEpoch ? new Date(k.expiryEpoch * 1000).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : '';
+    return '<div class="kb"><b>' + esc(k.label || '?') + '</b> ' +
+      (k.installed ? '<span class="badge ok">installed</span>' : '') +
+      '<span class="badge ' + (k.valid ? 'ok">valid' : 'bad">rejected') + '</span>' +
+      (k.gen ? '<span class="badge">gen ' + k.gen + '</span>' : '') +
+      '<div class="why">' + esc(k.reason) + (exp && k.valid ? '' : '') + '</div>' +
+      '<div class="file">' + esc(k.file) + '</div></div>';
+  }).join('') || '<div class="kb">No keyboxes found. Put one in Download/Keybox.</div>';
+  const c = S.config || {};
+  for (const k of ['AUTO_DOWNLOAD', 'NOTIFY', 'ARCHIVE_DEAD']) document.getElementById(k).checked = c[k] === '1';
+  document.getElementById('PREFETCH_HOURS').value = c.PREFETCH_HOURS || 36;
+  document.getElementById('CHECK_INTERVAL').value = Math.round((+c.CHECK_INTERVAL || 1800) / 60);
+  tick();
+}
+
+async function act(what) {
+  const cmd = what === 'dry' ? 'DRY_RUN=1 sh ' + G + ' action' : 'sh ' + G + ' ' + what;
+  out('Running ' + what + '…');
+  const r = await exec(cmd + ' 2>&1');
+  out((r.stdout || '') + (r.stderr || '') + '\n[exit ' + r.errno + ']');
+  refresh();
+}
+async function inspect() {
+  out('Inspecting…');
+  const r = await exec('sh ' + G + ' inspect /data/adb/tricky_store/keybox.xml 2>&1');
+  out(r.stdout || r.stderr);
+}
+async function showLog() {
+  const r = await exec('tail -n 80 ' + SD + '/guard.log');
+  out(r.stdout || '(empty log)');
+}
+async function toggleDaemon() {
+  if (S && S.daemon) await exec('sh ' + G + ' stop');
+  else await exec(BB + ' setsid nohup sh ' + G + ' daemon >/dev/null 2>&1 &');
+  setTimeout(refresh, 1500);
+}
+async function saveCfg() {
+  const v = id => document.getElementById(id);
+  const lines = [
+    '# Written by the Integrity Keybox Guard WebUI',
+    'AUTO_DOWNLOAD=' + (v('AUTO_DOWNLOAD').checked ? 1 : 0),
+    'NOTIFY=' + (v('NOTIFY').checked ? 1 : 0),
+    'ARCHIVE_DEAD=' + (v('ARCHIVE_DEAD').checked ? 1 : 0),
+    'PREFETCH_HOURS=' + Math.max(1, Math.min(240, parseInt(v('PREFETCH_HOURS').value) || 36)),
+    'CHECK_INTERVAL=' + 60 * Math.max(5, Math.min(1440, parseInt(v('CHECK_INTERVAL').value) || 30)),
+  ];
+  // Keep any hand-written extra settings, replace the managed keys.
+  const keys = 'AUTO_DOWNLOAD|NOTIFY|ARCHIVE_DEAD|PREFETCH_HOURS|CHECK_INTERVAL';
+  const cmd = "f=" + SD + "/guard.conf; { grep -vE '^(" + keys + ")=|^# Written by' \"$f\" 2>/dev/null; printf '%s\\n' " +
+    lines.map(l => "'" + l + "'").join(' ') + "; } > \"$f.tmp\" && mv \"$f.tmp\" \"$f\" && " +
+    "sh " + G + " stop >/dev/null; " + BB + " setsid nohup sh " + G + " daemon >/dev/null 2>&1 &";
+  await exec(cmd);
+  out('Settings saved; watcher restarted.');
+  setTimeout(refresh, 1500);
+}
+
+refresh();
+timer = setInterval(tick, 1000);
+setInterval(refresh, 30000);
+</script>
+</body>
+</html>

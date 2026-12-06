@@ -1,0 +1,712 @@
+#!/system/bin/sh
+# Integrity Keybox Guard v2 - keeps a valid keybox installed for TrickyStore,
+# syncs PIF config, removes ROM spoof conflicts, and watches continuously.
+#
+# Usage: keybox_guard.sh <mode> [arg]
+#   action        full check now (Action button / WebUI); kills GMS on change
+#   boot          one-shot check (legacy; service.sh now starts the daemon)
+#   daemon        resident watcher: inbox/tamper/expiry/periodic re-checks
+#   fetch         force a Yurikey GitHub download + validation now
+#   rollback      reinstall the previous keybox if it is still valid
+#   inspect FILE  print a full validation report for one keybox
+#   json          machine-readable status for the WebUI
+#   stop          stop the daemon
+# DRY_RUN=1 = report only (no writes, no notifications, no network caching).
+#
+# Validation (every key in the keybox, every certificate in each chain):
+#   DER-parsed validity window, chain linkage (issuer == next subject),
+#   software-attestation root rejection, Google revocation list for EVERY
+#   certificate serial (intermediates get revoked too), and private key <->
+#   leaf public key match (catches corrupted / mismatched keyboxes).
+# Ranking: highest Yurikey generation wins, then latest expiry.
+# No valid keybox -> Play services detached from target.txt (BASIC-only),
+# restored automatically (with their original !/? suffixes) once a valid
+# keybox appears.
+
+MODE="${1:-action}"
+ARG="$2"
+DRY_RUN="${DRY_RUN:-0}"
+GUARD_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." 2>/dev/null && pwd)
+[ -n "$GUARD_DIR" ] || GUARD_DIR=/data/adb/modules/integrity_keybox_guard
+SELF="$GUARD_DIR/common/keybox_guard.sh"
+DER_AWK="$GUARD_DIR/common/der.awk"
+
+TS_DIR=${GUARD_TS_DIR:-/data/adb/tricky_store}
+PIF_CANON=${GUARD_PIF_CANON:-/data/adb/pif.prop}
+PIF_MODULE_DIR=${GUARD_PIF_MODULE_DIR:-/data/adb/modules/playintegrityfix}
+STATE_DIR=${GUARD_STATE_DIR:-/data/adb/integrity_keybox_guard}
+LOG=$STATE_DIR/guard.log
+STATUS=$GUARD_DIR/status.txt
+STATE_ENV=$STATE_DIR/state.env
+PIDFILE=$STATE_DIR/daemon.pid
+REVOCATION_CACHE=$STATE_DIR/attestation_status.json
+GITHUB_KB=$STATE_DIR/github_keybox.xml
+REMOVED_TARGETS=$STATE_DIR/removed_targets
+WARNED=$STATE_DIR/warned
+KEY_URL=https://raw.githubusercontent.com/Yurii0307/yurikey/main/key
+STATUS_URL=https://android.googleapis.com/attestation/status
+
+# ---- defaults (overridden by module guard.conf, then persistent conf) ----
+AUTO_DOWNLOAD=1
+CHECK_REVOCATION=1
+INBOX_GLOBS="/storage/emulated/0/Download/Keybox/*.xml /storage/emulated/0/Download/Telegram/[Yy]urikey*.xml"
+PREFETCH_HOURS=36
+FETCH_MIN_INTERVAL_MIN=120
+REVOCATION_MAX_AGE_MIN=360
+CHECK_INTERVAL=1800
+POLL_INTERVAL=60
+NOTIFY=1
+WARN_HOURS="24 6"
+ARCHIVE_DEAD=1
+KILL_GMS_ON_CHANGE=1
+[ -f "$GUARD_DIR/guard.conf" ] && . "$GUARD_DIR/guard.conf"
+[ -f "$STATE_DIR/guard.conf" ] && . "$STATE_DIR/guard.conf"
+# Legacy v1 option
+[ -n "$INBOX_DIRS" ] && [ -z "$GUARD_INBOX_GLOBS" ] && case "$INBOX_DIRS" in
+  /storage/emulated/0/Download/Keybox) ;;
+  *) INBOX_GLOBS=""; for _d in $INBOX_DIRS; do INBOX_GLOBS="$INBOX_GLOBS $_d/*.xml"; done ;;
+esac
+[ -n "$GUARD_INBOX_GLOBS" ] && INBOX_GLOBS="$GUARD_INBOX_GLOBS"
+[ -n "$GUARD_AUTO_DOWNLOAD" ] && AUTO_DOWNLOAD="$GUARD_AUTO_DOWNLOAD"
+[ -n "$GUARD_NO_NET" ] && NO_NET=1
+
+BB=/data/adb/ksu/bin/busybox
+[ -x "$BB" ] || BB=/data/adb/magisk/busybox
+[ -x "$BB" ] || BB=busybox
+RESETPROP=/data/adb/ksu/bin/resetprop
+[ -x "$RESETPROP" ] || RESETPROP=resetprop
+CMD=/system/bin/cmd
+export LC_ALL=C
+[ "$DRY_RUN" = "1" ] || mkdir -p "$STATE_DIR" 2>/dev/null
+TMPROOT="$STATE_DIR/.tmp.$$"
+[ -d "$STATE_DIR" ] && [ -w "$STATE_DIR" ] || TMPROOT="${TMPDIR:-/data/local/tmp}/kbguard.$$"
+trap 'rm -rf "$TMPROOT"' EXIT INT TERM
+
+# ------------------------------------------------------------------ utils --
+log() {
+  __ll="$(date '+%Y-%m-%d %H:%M:%S') [$MODE] $*"
+  [ "$QUIET" = "1" ] || echo "$__ll"
+  [ "$DRY_RUN" = "1" ] && return 0
+  echo "$__ll" >>"$LOG" 2>/dev/null
+}
+
+rotate_log() {
+  [ "$DRY_RUN" = "1" ] && return 0
+  _sz=$($BB stat -c %s "$LOG" 2>/dev/null || echo 0)
+  [ "${_sz:-0}" -gt 262144 ] 2>/dev/null && mv -f "$LOG" "$LOG.1"
+}
+
+now_ts() { date -u +%Y%m%d%H%M%S; }
+now_epoch() { date +%s; }
+
+# YYYYMMDDHHMMSS (UTC) -> epoch seconds
+to_epoch() {
+  echo "$1" | $BB awk '{y=substr($0,1,4)+0;m=substr($0,5,2)+0;d=substr($0,7,2)+0
+    H=substr($0,9,2)+0;M=substr($0,11,2)+0;S=substr($0,13,2)+0
+    if(m<=2){y--;m+=12}; era=int(y/400); yoe=y-era*400
+    doy=int((153*(m-3)+2)/5)+d-1; doe=yoe*365+int(yoe/4)-int(yoe/100)+doy
+    printf "%d\n", (era*146097+doe-719468)*86400+H*3600+M*60+S}'
+}
+
+fmt_ts() { # YYYYMMDDHHMMSS -> "YYYY-MM-DD HH:MM UTC"
+  echo "$1" | sed -n 's/^\(....\)\(..\)\(..\)\(..\)\(..\).*/\1-\2-\3 \4:\5 UTC/p'
+}
+
+fmt_left() { # seconds -> "3d 4h" / "5h 12m" / "expired"
+  __s=$1
+  [ "${__s:-0}" -le 0 ] 2>/dev/null && { echo "expired"; return; }
+  __d=$((__s / 86400)); __h=$(((__s % 86400) / 3600)); __m=$(((__s % 3600) / 60))
+  if [ "$__d" -gt 0 ]; then echo "${__d}d ${__h}h"; elif [ "$__h" -gt 0 ]; then echo "${__h}h ${__m}m"; else echo "${__m}m"; fi
+}
+
+sha() { $BB sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+
+clock_sane() { [ "$(date -u +%Y)" -ge 2026 ] 2>/dev/null; }
+
+older_than_min() { # file minutes -> true if missing or older
+  [ -e "$1" ] || return 0
+  [ -n "$($BB find "$1" -mmin +"$2" 2>/dev/null)" ]
+}
+
+download() { # url out
+  [ "$NO_NET" = "1" ] && return 1
+  rm -f "$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl --connect-timeout 15 --max-time 60 -fsL "$1" -o "$2" 2>/dev/null && [ -s "$2" ] && return 0
+  fi
+  $BB wget -T 20 --no-check-certificate -qO "$2" "$1" 2>/dev/null && [ -s "$2" ]
+}
+
+notify() { # tag title text
+  [ "$NOTIFY" = "1" ] && [ "$DRY_RUN" != "1" ] || return 0
+  [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 0
+  $CMD notification post -S bigtext -t "$2" "kbguard_$1" "$3" >/dev/null 2>&1
+}
+
+map_storage() { # /storage/emulated/0/... -> /data/media/0/... when FUSE path absent
+  case "$1" in
+    /storage/emulated/0/*)
+      _dir=${1%/*}
+      if [ -d /storage/emulated/0 ] && [ -d "$_dir" ]; then echo "$1"
+      else echo "/data/media/0/${1#/storage/emulated/0/}"; fi ;;
+    *) echo "$1" ;;
+  esac
+}
+
+primary_inbox() { _g=$(echo "$INBOX_GLOBS" | awk '{print $1}'); echo "${_g%/*}"; }
+
+list_candidates() {
+  for _g in $INBOX_GLOBS; do
+    _g=$(map_storage "$_g")
+    for _f in $_g; do [ -f "$_f" ] && echo "$_f"; done
+  done
+  [ -s "$GITHUB_KB" ] && echo "$GITHUB_KB"
+}
+
+kb_num() { # Yurikey generation from DeviceID/filename, 0 if none
+  _n=$(echo "$1" | sed -n 's/.*[Yy]urikey[^0-9]\{0,2\}\([0-9][0-9]*\).*/\1/p' | head -n 1)
+  echo "${_n:-0}"
+}
+
+kb_label() { # short human label
+  _n=$(kb_num "$1")
+  if [ "$_n" != "0" ]; then echo "Yurikey$_n"; else echo "$1" | cut -c1-24 | tr -d "|&\\\\'\"\`$"; fi
+}
+
+# -------------------------------------------------------------- revocation --
+refresh_revocation() { # $1=force(1)
+  [ "$CHECK_REVOCATION" = "1" ] || return 0
+  [ "$DRY_RUN" = "1" ] && [ -s "$REVOCATION_CACHE" ] && return 0
+  if [ "$1" = "1" ] || older_than_min "$REVOCATION_CACHE" "$REVOCATION_MAX_AGE_MIN"; then
+    _rt="$TMPROOT/status.json"; mkdir -p "$TMPROOT"
+    if download "$STATUS_URL" "$_rt" && grep -q '"entries"' "$_rt" 2>/dev/null; then
+      [ "$DRY_RUN" = "1" ] && REVOCATION_CACHE="$_rt" || mv -f "$_rt" "$REVOCATION_CACHE"
+    elif [ -s "$REVOCATION_CACHE" ]; then
+      log "revocation: refresh failed, using cached list ($( $BB stat -c %y "$REVOCATION_CACHE" 2>/dev/null | cut -c1-16))"
+    else
+      log "revocation: list unavailable (offline?) - revocation not checked"
+    fi
+  fi
+}
+
+is_revoked() { # serial hex -> 0 if revoked
+  [ -n "$1" ] && [ "$CHECK_REVOCATION" = "1" ] && [ -s "$REVOCATION_CACHE" ] || return 1
+  grep -q "\"$1\"[[:space:]]*:" "$REVOCATION_CACHE" 2>/dev/null && return 0
+  _rdec=$(echo "16i $(echo "$1" | tr 'a-f' 'A-F') p" | $BB dc 2>/dev/null | tr -d '\\ \n')
+  [ -n "$_rdec" ] && grep -q "\"$_rdec\"[[:space:]]*:" "$REVOCATION_CACHE" 2>/dev/null
+}
+
+# -------------------------------------------------------------- validation --
+# kb_extract FILE DIR: writes DIR/k<K>.key (+ .type) and DIR/k<K>_c<I>.b64
+kb_extract() {
+  $BB awk -v D="$2" '
+  function handle(s,   e, body, h, t) {
+    if (s ~ /<Key[ >]/) { k++; c = 0 }
+    if (match(s, /-----BEGIN[^-]*-----/)) {
+      h = substr(s, RSTART, RLENGTH)
+      if (k == 0) k = 1
+      if (h ~ /CERTIFICATE/) { c++; out = D "/k" k "_c" c ".b64" }
+      else {
+        t = "PKCS8"; if (h ~ /EC PRIVATE/) t = "EC"; else if (h ~ /RSA PRIVATE/) t = "RSA"
+        out = D "/k" k ".key"; print t > (D "/k" k ".type"); close(D "/k" k ".type")
+      }
+      inb = 1; s = substr(s, RSTART + RLENGTH)
+    }
+    if (inb) {
+      e = index(s, "-----END"); body = (e ? substr(s, 1, e - 1) : s)
+      gsub(/[^A-Za-z0-9+\/=]/, "", body)
+      if (body != "") print body > out
+      if (e) { inb = 0; close(out) }
+    }
+  }
+  { gsub(/\r/, ""); gsub(/<!--([^-]|-[^-])*-->/, ""); gsub(/-----BEGIN/, "\n-----BEGIN"); gsub(/-----END[^-]*-----/, "&\n")
+    m = split($0, parts, "\n"); for (x = 1; x <= m; x++) handle(parts[x]) }' "$1"
+}
+
+der_parse() { # b64file mode [keytype]
+  $BB base64 -d "$1" 2>/dev/null | $BB od -An -tx1 -v 2>/dev/null | \
+    $BB awk -v MODE="$2" -v KEYTYPE="$3" -f "$DER_AWK" 2>/dev/null
+}
+
+# validate_keybox FILE [verbose]
+# Sets: KB_DEVICEID KB_GEN KB_NOTAFTER (earliest expiry in any chain, 14-digit)
+#       KB_REASON KB_FATAL (1 = can never become valid: expired/revoked/broken)
+#       KB_KEYS KB_SERIAL (first leaf serial)
+validate_keybox() {
+  _f="$1"; _verbose="$2"
+  KB_NOTAFTER=""; KB_DEVICEID=""; KB_REASON=""; KB_SERIAL=""; KB_FATAL=0; KB_GEN=0; KB_KEYS=""
+  [ -s "$_f" ] || { KB_REASON="missing/empty"; return 1; }
+  grep -q 'AndroidAttestation' "$_f" 2>/dev/null || { KB_REASON="not a keybox"; return 1; }
+  KB_DEVICEID=$(sed -n 's/.*DeviceID="\([^"]*\)".*/\1/p' "$_f" 2>/dev/null | head -n 1)
+  KB_GEN=$(kb_num "$KB_DEVICEID $(basename "$_f")")
+  _x="$TMPROOT/kb.$$"; rm -rf "$_x"; mkdir -p "$_x" || { KB_REASON="tmp dir"; return 1; }
+  kb_extract "$_f" "$_x"
+  _now=$(now_ts); _min=""; _err=""; _nkeys=0
+  for _kf in "$_x"/k*.key; do
+    [ -f "$_kf" ] || continue
+    _k=$(basename "$_kf" .key); _k=${_k#k}; _nkeys=$((_nkeys + 1))
+    _alg=$(grep -o "<Key algorithm=\"[^\"]*\"" "$_f" | sed -n "${_k}s/.*=\"\(.*\)\"/\1/p")
+    KB_KEYS="${KB_KEYS:+$KB_KEYS+}${_alg:-key$_k}"
+    _ncert=0; _prev_iss=""; _leafpub=""; _topiss=""
+    _i=1
+    while [ -f "$_x/k${_k}_c${_i}.b64" ]; do
+      _info=$(der_parse "$_x/k${_k}_c${_i}.b64" cert)
+      case "$_info" in ""|ERR*) _err="${_err:-cannot parse certificate $_k.$_i (${_info:-decode failed})}"; break ;; esac
+      _ncert=$_i
+      _nb=$(printf '%s' "$_info" | cut -f1); _na=$(printf '%s' "$_info" | cut -f2)
+      _ser=$(printf '%s' "$_info" | cut -f3); _pub=$(printf '%s' "$_info" | cut -f4)
+      _sh=$(printf '%s' "$_info" | cut -f5); _ih=$(printf '%s' "$_info" | cut -f6)
+      _st=$(printf '%s' "$_info" | cut -f7); _it=$(printf '%s' "$_info" | cut -f8)
+      _role=leaf; [ "$_i" -gt 1 ] && _role="ca$((_i - 1))"
+      [ "$_verbose" = "1" ] && printf '  key %s cert %s (%s)\n    subject: %s\n    issuer:  %s\n    valid:   %s -> %s\n    serial:  %s\n' \
+        "$_k" "$_i" "$_role" "$_st" "$_it" "$(fmt_ts "$_nb")" "$(fmt_ts "$_na")" "$_ser"
+      [ "$_i" = "1" ] && { _leafpub="$_pub"; [ -z "$KB_SERIAL" ] && KB_SERIAL="$_ser"; }
+      { [ -z "$_min" ] || [ "$_na" \< "$_min" ]; } && _min="$_na"
+      if [ -n "$_prev_iss" ] && [ "$_prev_iss" != "$_sh" ] && [ -z "$_err" ]; then
+        _err="broken chain: cert $_k.$((_i - 1)) not issued by cert $_k.$_i"; KB_FATAL=1
+      fi
+      if [ ! "$_na" \> "$_now" ] && [ -z "$_err" ]; then
+        _err="expired: $_role of key $_k ($_st) notAfter $(fmt_ts "$_na")"; KB_FATAL=1
+      fi
+      if [ "$_nb" \> "$_now" ] && [ -z "$_err" ]; then
+        _err="not yet valid: $_role of key $_k (notBefore $(fmt_ts "$_nb"), clock?)"
+      fi
+      if is_revoked "$_ser" && [ -z "$_err" ]; then
+        _err="REVOKED: $_role of key $_k serial $_ser ($_st)"; KB_FATAL=1
+      fi
+      _prev_iss="$_ih"; _topiss="$_it"
+      _i=$((_i + 1))
+    done
+    [ -n "$_err" ] && break
+    [ "$_ncert" -ge 2 ] || { _err="key $_k: certificate chain too short ($_ncert)"; KB_FATAL=1; break; }
+    case "$_topiss" in *"Software Attestation"*|*"Android Keystore Software"*)
+      _err="software (AOSP) attestation root - cannot pass DEVICE/STRONG"; KB_FATAL=1; break ;; esac
+    case "$_topiss" in *"Key Attestation CA1"*|*f92009e853b6b045*|*"Droid CA"*) ;;
+      *) [ "$_verbose" = "1" ] && echo "  note: key $_k root not a known Google root: $_topiss" ;; esac
+    _kpub=$(der_parse "$_kf" key "$(cat "$_x/k$_k.type" 2>/dev/null)")
+    case "$_kpub" in
+      ec:*|rsa:*) if [ "$_kpub" != "$_leafpub" ]; then _err="key $_k: private key does not match leaf certificate"; KB_FATAL=1; break; fi
+                  [ "$_verbose" = "1" ] && echo "  key $_k: private key matches leaf public key" ;;
+      *) [ "$_verbose" = "1" ] && echo "  key $_k: private key match not verifiable (no embedded public key)" ;;
+    esac
+  done
+  rm -rf "$_x"
+  [ -z "$_err" ] && [ "$_nkeys" -eq 0 ] && _err="no private key"
+  KB_NOTAFTER="$_min"
+  if [ -n "$_err" ]; then KB_REASON="$_err"; return 1; fi
+  KB_REASON="valid until $(fmt_ts "$KB_NOTAFTER") [$KB_KEYS]"
+  return 0
+}
+
+# ----------------------------------------------------------- target.txt --
+GOOGLE_PKGS="com.google.android.gms com.android.vending com.google.android.gsf"
+CHANGED=0; KB_CHANGED=0
+
+target_has() { grep -qE "^$(echo "$1" | sed 's/\./\\./g')[!?]?[[:space:]]*\$" "$TS_DIR/target.txt" 2>/dev/null; }
+
+ensure_targets() {
+  [ -f "$TS_DIR/target.txt" ] || return 0
+  for _p in $GOOGLE_PKGS; do
+    target_has "$_p" && continue
+    _line=$(grep -E "^$(echo "$_p" | sed 's/\./\\./g')[!?]?\$" "$REMOVED_TARGETS" 2>/dev/null | head -n 1)
+    _line=${_line:-$_p}
+    log "target.txt: restoring $_line"
+    [ "$DRY_RUN" = "1" ] || echo "$_line" >>"$TS_DIR/target.txt"
+    CHANGED=1; KB_CHANGED=1
+  done
+  [ "$DRY_RUN" = "1" ] || rm -f "$REMOVED_TARGETS"
+}
+
+remove_targets() {
+  [ -f "$TS_DIR/target.txt" ] || return 0
+  for _p in $GOOGLE_PKGS; do
+    target_has "$_p" || continue
+    _re="^$(echo "$_p" | sed 's/\./\\./g')[!?]?[[:space:]]*\$"
+    log "target.txt: detaching $_p (BASIC-only safe mode)"
+    if [ "$DRY_RUN" != "1" ]; then
+      grep -E "$_re" "$TS_DIR/target.txt" | tr -d ' \t\r' >>"$REMOVED_TARGETS"
+      grep -vE "$_re" "$TS_DIR/target.txt" >"$TS_DIR/target.txt.tmp" && \
+        cat "$TS_DIR/target.txt.tmp" >"$TS_DIR/target.txt"
+      rm -f "$TS_DIR/target.txt.tmp"
+    fi
+    CHANGED=1; KB_CHANGED=1
+  done
+}
+
+# ---------------------------------------------------------------- PIF sync --
+sync_pif() {
+  if [ ! -s "$PIF_CANON" ]; then
+    [ -s "$GUARD_DIR/config/pif.prop" ] || return 0
+    log "pif: seeding canonical config from module template"
+    [ "$DRY_RUN" = "1" ] || cp "$GUARD_DIR/config/pif.prop" "$PIF_CANON"
+    CHANGED=1
+  fi
+  [ -s "$PIF_CANON" ] || return 0
+  for _kv in spoofBuild=true spoofProps=true spoofVendingBuild=true DEBUG=false; do
+    _k=${_kv%%=*}
+    grep -qx "$_kv" "$PIF_CANON" 2>/dev/null && continue
+    log "pif: enforcing $_kv"
+    if [ "$DRY_RUN" != "1" ]; then
+      if grep -q "^$_k=" "$PIF_CANON"; then sed -i "s/^$_k=.*/$_kv/" "$PIF_CANON"; else echo "$_kv" >>"$PIF_CANON"; fi
+    fi
+    CHANGED=1
+  done
+  if [ -d "$PIF_MODULE_DIR" ] && ! cmp -s "$PIF_CANON" "$PIF_MODULE_DIR/pif.prop" 2>/dev/null; then
+    log "pif: syncing module copy"
+    [ "$DRY_RUN" = "1" ] || cp "$PIF_CANON" "$PIF_MODULE_DIR/pif.prop"
+    CHANGED=1
+  fi
+  _patch=$(sed -n 's/^SECURITY_PATCH=//p' "$PIF_CANON" 2>/dev/null | head -n 1 | tr -d ' \r')
+  [ -n "$_patch" ] || return 0
+  if ! grep -qx "ro.build.version.security_patch=$_patch" "$GUARD_DIR/system.prop" 2>/dev/null; then
+    log "patch: system.prop -> $_patch"
+    [ "$DRY_RUN" = "1" ] || printf 'ro.build.version.security_patch=%s\nro.vendor.build.security_patch=%s\n' "$_patch" "$_patch" >"$GUARD_DIR/system.prop"
+    CHANGED=1
+  fi
+  if [ -d "$TS_DIR" ]; then
+    # Preserve the user's system= choice (prop / no / a date); default prop.
+    _sys=$(sed -n 's/^system=//p' "$TS_DIR/security_patch.txt" 2>/dev/null | head -n 1 | tr -d ' \r')
+    _want="system=${_sys:-prop}
+boot=$_patch
+vendor=$_patch"
+    if [ "$(cat "$TS_DIR/security_patch.txt" 2>/dev/null)" != "$_want" ]; then
+      log "patch: TrickyStore security_patch -> boot/vendor $_patch (system=${_sys:-prop})"
+      [ "$DRY_RUN" = "1" ] || printf '%s\n' "$_want" >"$TS_DIR/security_patch.txt"
+      CHANGED=1
+    fi
+    [ "$DRY_RUN" = "1" ] || [ -e "$TS_DIR/pif_auto_security_patch" ] || touch "$TS_DIR/pif_auto_security_patch" 2>/dev/null
+  fi
+  if [ "$DRY_RUN" != "1" ]; then
+    for _p in ro.build.version.security_patch ro.vendor.build.security_patch; do
+      [ "$(getprop "$_p" 2>/dev/null)" = "$_patch" ] || $RESETPROP -n "$_p" "$_patch" 2>/dev/null
+    done
+  fi
+}
+
+delete_rom_spoof() {
+  _out=$(content query --uri content://settings/secure/spoof_pif_config 2>/dev/null)
+  case "$_out" in ""|*"No result"*) return 0 ;; esac
+  log "rom: deleting competing secure/spoof_pif_config"
+  [ "$DRY_RUN" = "1" ] || content delete --user 0 --uri content://settings/secure --where "name='spoof_pif_config'" >/dev/null 2>&1
+  CHANGED=1
+}
+
+# --------------------------------------------------------- keybox install --
+backup_keybox() {
+  [ -f "$TS_DIR/keybox.xml" ] || return 0
+  cp "$TS_DIR/keybox.xml" "$TS_DIR/keybox.xml.bak" 2>/dev/null
+  mkdir -p "$STATE_DIR/backups"
+  _id=$(sed -n 's/.*DeviceID="\([^"]*\)".*/\1/p' "$TS_DIR/keybox.xml" | head -n 1)
+  _bn="$(date +%Y%m%d-%H%M%S)-$(kb_label "$_id" | tr -c 'A-Za-z0-9\n' '_').xml"
+  cp "$TS_DIR/keybox.xml" "$STATE_DIR/backups/$_bn" 2>/dev/null && chmod 600 "$STATE_DIR/backups/$_bn"
+  # keep the 8 newest
+  ls -1t "$STATE_DIR/backups"/*.xml 2>/dev/null | tail -n +9 | while read -r _o; do rm -f "$_o"; done
+}
+
+install_keybox() { # $1=validated source
+  _src="$1"
+  [ -d "$TS_DIR" ] || { log "TrickyStore dir missing, cannot install keybox"; return 1; }
+  if [ -f "$TS_DIR/keybox.xml" ] && [ "$(sha "$_src")" = "$(sha "$TS_DIR/keybox.xml")" ]; then
+    return 0
+  fi
+  log "keybox: installing $(kb_label "$KB_DEVICEID") from $_src ($KB_REASON)"
+  if [ "$DRY_RUN" != "1" ]; then
+    backup_keybox
+    cp "$_src" "$TS_DIR/keybox.xml.new" && chmod 600 "$TS_DIR/keybox.xml.new" && \
+      mv -f "$TS_DIR/keybox.xml.new" "$TS_DIR/keybox.xml" || { log "keybox: install FAILED"; return 1; }
+    chcon u:object_r:adb_data_file:s0 "$TS_DIR/keybox.xml" 2>/dev/null
+  fi
+  CHANGED=1; KB_CHANGED=1
+}
+
+archive_dead() { # file -> move permanently-dead inbox files out of the way
+  [ "$ARCHIVE_DEAD" = "1" ] && [ "$DRY_RUN" != "1" ] && [ "$KB_FATAL" = "1" ] || return 0
+  case "$1" in
+    "$GITHUB_KB") rm -f "$1"; return 0 ;;
+  esac
+  _pi=$(primary_inbox)
+  case "$1" in
+    "$_pi"/*)
+      mkdir -p "$_pi/rejected" 2>/dev/null && mv -f "$1" "$_pi/rejected/" 2>/dev/null && \
+        log "inbox: archived dead keybox to $_pi/rejected/$(basename "$1")" ;;
+  esac
+}
+
+fetch_github() { # downloads + validates; leaves $GITHUB_KB on success
+  [ "$DRY_RUN" = "1" ] && { log "fetch: skipped (dry run)"; return 1; }
+  mkdir -p "$TMPROOT"; _raw="$TMPROOT/key.raw"; _dec="$TMPROOT/key.xml"
+  touch "$STATE_DIR/.last_fetch"
+  log "fetch: downloading Yurikey GitHub key"
+  download "$KEY_URL" "$_raw" || { log "fetch: download failed"; return 1; }
+  if grep -q AndroidAttestation "$_raw" 2>/dev/null; then cp "$_raw" "$_dec"
+  else $BB base64 -d "$_raw" >"$_dec" 2>/dev/null || tr -d '\r\n ' <"$_raw" | $BB base64 -d >"$_dec" 2>/dev/null; fi
+  if validate_keybox "$_dec"; then
+    if [ -s "$GITHUB_KB" ] && [ "$(sha "$_dec")" = "$(sha "$GITHUB_KB")" ]; then
+      log "fetch: GitHub key unchanged ($(kb_label "$KB_DEVICEID"), $KB_REASON)"
+    else
+      cp "$_dec" "$GITHUB_KB" && chmod 600 "$GITHUB_KB"
+      log "fetch: GitHub key valid: $(kb_label "$KB_DEVICEID") ($KB_REASON)"
+    fi
+    return 0
+  fi
+  log "fetch: GitHub key unusable: $KB_REASON"
+  return 1
+}
+
+kill_google() {
+  [ "$DRY_RUN" = "1" ] || [ "$KILL_GMS_ON_CHANGE" != "1" ] && return 0
+  for _p in $($BB pidof com.google.android.gms.unstable com.android.vending 2>/dev/null); do
+    kill -9 "$_p" 2>/dev/null
+  done
+  log "restarted Play Integrity processes (gms.unstable, vending)"
+}
+
+set_description() {
+  [ "$DRY_RUN" = "1" ] && return 0
+  _desc=$(echo "$1" | tr -d '\n|&\\')
+  sed -i "s|^description=.*|description=$_desc|" "$GUARD_DIR/module.prop" 2>/dev/null
+}
+
+expiry_warnings() { # $1 = installed sha, $2 = seconds left, $3 = label, $4 = expiry ts
+  for _h in $WARN_HOURS; do
+    [ "$2" -le $((_h * 3600)) ] 2>/dev/null || continue
+    grep -qx "$1 $_h" "$WARNED" 2>/dev/null && continue
+    notify expiry "Keybox $3 expires in $(fmt_left "$2")" \
+      "Valid until $(fmt_ts "$4"). Drop the next YurikeyXX.xml into Download/Keybox - it will be installed automatically. Without one, Play services drop to BASIC-only at expiry."
+    log "warn: $3 expires in $(fmt_left "$2")"
+    [ "$DRY_RUN" = "1" ] || echo "$1 $_h" >>"$WARNED"
+    break
+  done
+}
+
+write_state() { # state label gen expiry_ts
+  [ "$DRY_RUN" = "1" ] && return 0
+  _ep=0; [ -n "$4" ] && _ep=$(to_epoch "$4")
+  cat >"$STATE_ENV.tmp" <<EOF
+STATE='$1'
+KB_LABEL='$2'
+KB_GEN_INSTALLED='$3'
+KB_EXPIRY='$4'
+KB_EXPIRY_EPOCH='$_ep'
+CHECKED_EPOCH='$(now_epoch)'
+EOF
+  mv -f "$STATE_ENV.tmp" "$STATE_ENV"
+}
+
+# --------------------------------------------------------------------- main --
+run_check() {
+  rotate_log
+  log "=== check (dry=$DRY_RUN${WHY:+ trigger=$WHY}) ==="
+  sync_pif
+  [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && delete_rom_spoof
+
+  if ! clock_sane; then
+    log "clock not set yet ($(date -u)); skipping keybox decisions"
+    write_state unknown "" 0 ""
+    return 0
+  fi
+
+  _force_fetch=0; [ "$MODE" = "fetch" ] && _force_fetch=1
+  refresh_revocation "$_force_fetch"
+
+  inst_valid=0; inst_na=""; inst_id=""; inst_num=0; inst_sha=""
+  if validate_keybox "$TS_DIR/keybox.xml"; then
+    inst_valid=1; inst_na="$KB_NOTAFTER"; inst_id="$KB_DEVICEID"; inst_num=$KB_GEN
+    inst_sha=$(sha "$TS_DIR/keybox.xml")
+    log "installed: $(kb_label "$inst_id") $KB_REASON"
+  else
+    log "installed keybox invalid: $KB_REASON"
+  fi
+
+  # Proactive GitHub fetch: nothing valid, or installed expires soon.
+  if [ "$AUTO_DOWNLOAD" = "1" ] || [ "$_force_fetch" = "1" ]; then
+    _want=0
+    [ "$inst_valid" != "1" ] && _want=1
+    if [ "$inst_valid" = "1" ]; then
+      _left=$(( $(to_epoch "$inst_na") - $(now_epoch) ))
+      [ "$_left" -lt $((PREFETCH_HOURS * 3600)) ] && _want=1
+    fi
+    if [ "$_force_fetch" = "1" ]; then fetch_github
+    elif [ "$_want" = "1" ]; then
+      _gap=$FETCH_MIN_INTERVAL_MIN; [ "$inst_valid" != "1" ] && _gap=20
+      [ "$MODE" = "action" ] && _gap=0
+      if [ "$_gap" = "0" ] || older_than_min "$STATE_DIR/.last_fetch" "$_gap"; then fetch_github; fi
+    fi
+  fi
+
+  best_file=""; best_na=""; best_id=""; best_num=0
+  _cands=$(list_candidates)
+  _ifs="$IFS"; IFS='
+'
+  for _f in $_cands; do
+    IFS="$_ifs"
+    if validate_keybox "$_f"; then
+      log "candidate ok: $_f ($(kb_label "$KB_DEVICEID"), gen=$KB_GEN, $KB_REASON)"
+      if [ -z "$best_file" ] || [ "$KB_GEN" -gt "$best_num" ] || { [ "$KB_GEN" -eq "$best_num" ] && [ "$KB_NOTAFTER" \> "$best_na" ]; }; then
+        best_file="$_f"; best_na="$KB_NOTAFTER"; best_id="$KB_DEVICEID"; best_num="$KB_GEN"
+      fi
+    else
+      log "candidate rejected: $_f ($KB_REASON)"
+      archive_dead "$_f"
+    fi
+    IFS='
+'
+  done
+  IFS="$_ifs"
+
+  st_id=""; st_na=""; st_num=0; _was_safe=0
+  [ -s "$REMOVED_TARGETS" ] && _was_safe=1
+  if [ -n "$best_file" ] && [ "$(sha "$best_file")" = "$inst_sha" ]; then
+    st_id="$inst_id"; st_na="$inst_na"; st_num=$inst_num
+  elif [ -n "$best_file" ] && { [ "$inst_valid" != "1" ] || [ "$best_num" -gt "$inst_num" ] || \
+       { [ "$best_num" -eq "$inst_num" ] && [ "$best_num" -gt 0 ] && [ "$best_na" \> "$inst_na" ]; }; }; then
+    if validate_keybox "$best_file" && install_keybox "$best_file"; then
+      st_id="$best_id"; st_na="$best_na"; st_num=$best_num
+      notify install "Installed keybox $(kb_label "$best_id")" \
+        "Valid until $(fmt_ts "$best_na") ($(fmt_left $(( $(to_epoch "$best_na") - $(now_epoch) ))) left). Re-check Play Integrity in a minute."
+    elif [ "$inst_valid" = "1" ]; then
+      st_id="$inst_id"; st_na="$inst_na"; st_num=$inst_num
+    fi
+  elif [ "$inst_valid" = "1" ]; then
+    [ -n "$best_file" ] && log "keeping installed $(kb_label "$inst_id") (gen=$inst_num) over $(kb_label "$best_id") (gen=$best_num)"
+    st_id="$inst_id"; st_na="$inst_na"; st_num=$inst_num
+  fi
+
+  if [ -n "$st_id$st_na" ]; then
+    ensure_targets
+    _left=$(( $(to_epoch "$st_na") - $(now_epoch) ))
+    _label=$(kb_label "$st_id")
+    final_state="VALID ($_label, until $(fmt_ts "$st_na"), $(fmt_left "$_left") left)"
+    verdict_hint="DEVICE/STRONG capable"
+    [ "$_was_safe" = "1" ] && notify safe "Play services re-attached" "Valid keybox $_label is installed - STRONG integrity should be back after a re-check."
+    expiry_warnings "$(sha "$TS_DIR/keybox.xml")" "$_left" "$_label" "$st_na"
+    write_state valid "$_label" "$st_num" "$st_na"
+    _icon="🟢"; [ "$_left" -lt 86400 ] && _icon="🟡"
+    set_description "$_icon $_label · expires $(fmt_ts "$st_na") ($(fmt_left "$_left")) · checked $(date '+%m-%d %H:%M') | Validates/installs keyboxes from Download/Keybox, auto-fetches Yurikey, syncs PIF + patch, BASIC-only safe mode when no valid keybox."
+  else
+    remove_targets
+    final_state="NO VALID KEYBOX"
+    verdict_hint="BASIC-only safe mode; drop a fresh keybox xml into Download/Keybox"
+    [ "$_was_safe" = "1" ] || notify safe "No valid keybox - BASIC-only mode" \
+      "The installed keybox is expired/revoked. Play services were detached from TrickyStore to keep BASIC integrity. Drop a new YurikeyXX.xml into Download/Keybox to restore STRONG."
+    write_state safe "" 0 ""
+    set_description "🔴 No valid keybox - BASIC-only safe mode · checked $(date '+%m-%d %H:%M') | Drop a fresh YurikeyXX.xml into Download/Keybox; it is installed automatically."
+  fi
+
+  _status="state=$final_state
+hint=$verdict_hint
+checked=$(date '+%Y-%m-%d %H:%M:%S') mode=$MODE dry=$DRY_RUN changed=$CHANGED"
+  log "result: $final_state - $verdict_hint (changed=$CHANGED)"
+  [ "$DRY_RUN" = "1" ] || printf '%s\n' "$_status" >"$STATUS" 2>/dev/null
+  [ "$KB_CHANGED" = "1" ] && [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && kill_google
+  [ "$QUIET" = "1" ] || echo "$_status"
+}
+
+with_lock() {
+  if [ "$DRY_RUN" = "1" ]; then "$@"; return; fi
+  exec 9>"$STATE_DIR/.lock"
+  $BB flock -w 120 9 2>/dev/null; _rc=$?
+  [ "$_rc" -eq 0 ] || [ "$_rc" -eq 127 ] || { log "another check is still running; giving up"; return 1; }
+  "$@"
+}
+
+fingerprint() {
+  {
+    for _g in $INBOX_GLOBS; do
+      _g=$(map_storage "$_g")
+      for _f in $_g; do [ -f "$_f" ] && $BB stat -c '%n %s %Y' "$_f" 2>/dev/null; done
+    done
+    $BB stat -c '%n %s %Y' "$TS_DIR/keybox.xml" "$TS_DIR/target.txt" "$PIF_CANON" 2>/dev/null
+  } | $BB md5sum | cut -c1-32
+}
+
+daemon_running() { [ -s "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; }
+
+run_daemon() {
+  if daemon_running && [ "$(cat "$PIDFILE")" != "$$" ]; then echo "daemon already running (pid $(cat "$PIDFILE"))"; return 0; fi
+  echo $$ >"$PIDFILE"
+  QUIET=1
+  log "daemon started (pid $$, poll ${POLL_INTERVAL}s, recheck ${CHECK_INTERVAL}s)"
+  _next=0; _lastfp=""
+  while :; do
+    [ -f "$GUARD_DIR/disable" ] || [ -f "$GUARD_DIR/remove" ] && { log "module disabled - daemon exiting"; break; }
+    [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] || break
+    _now=$(now_epoch); _fp=$(fingerprint); _why=""
+    if [ -z "$_lastfp" ]; then _why=start
+    elif [ "$_fp" != "$_lastfp" ]; then _why=change; sleep 5   # let writers finish
+    elif [ "$_now" -ge "$_next" ]; then _why=scheduled; fi
+    if [ -n "$_why" ]; then
+      WHY="$_why" QUIET=1 sh "$SELF" daemon-run >/dev/null 2>&1
+      KB_EXPIRY_EPOCH=0; STATE=""
+      [ -f "$STATE_ENV" ] && . "$STATE_ENV"
+      _now=$(now_epoch); _next=$((_now + CHECK_INTERVAL))
+      [ "$STATE" = "unknown" ] && _next=$((_now + 120))
+      if [ "${KB_EXPIRY_EPOCH:-0}" -gt 0 ] 2>/dev/null; then
+        for _h in $WARN_HOURS 0; do
+          _t=$((KB_EXPIRY_EPOCH - _h * 3600 + 30))
+          [ "$_t" -gt "$_now" ] && [ "$_t" -lt "$_next" ] && _next=$_t
+        done
+      fi
+      _lastfp=$(fingerprint)
+    fi
+    sleep "$POLL_INTERVAL"
+  done
+  [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$PIDFILE"
+}
+
+json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\n\r\t')"; }
+
+run_json() {
+  NO_NET=1; QUIET=1; DRY_RUN=1
+  STATE=""; KB_LABEL=""; KB_EXPIRY=""; KB_EXPIRY_EPOCH=0; CHECKED_EPOCH=0
+  [ -f "$STATE_ENV" ] && . "$STATE_ENV"
+  _d=0; daemon_running && _d=1
+  _rev=""; [ -s "$REVOCATION_CACHE" ] && _rev=$($BB stat -c %Y "$REVOCATION_CACHE" 2>/dev/null)
+  printf '{"state":%s,"label":%s,"expiry":%s,"expiryEpoch":%s,"checkedEpoch":%s,"now":%s,"daemon":%s,"revocationEpoch":%s,' \
+    "$(json_str "$STATE")" "$(json_str "$KB_LABEL")" "$(json_str "$(fmt_ts "$KB_EXPIRY")")" "${KB_EXPIRY_EPOCH:-0}" \
+    "${CHECKED_EPOCH:-0}" "$(now_epoch)" "$_d" "${_rev:-0}"
+  printf '"status":%s,' "$(json_str "$(cat "$STATUS" 2>/dev/null | head -n 1)")"
+  printf '"config":{"AUTO_DOWNLOAD":%s,"NOTIFY":%s,"ARCHIVE_DEAD":%s,"PREFETCH_HOURS":%s,"CHECK_INTERVAL":%s},' \
+    "$(json_str "$AUTO_DOWNLOAD")" "$(json_str "$NOTIFY")" "$(json_str "$ARCHIVE_DEAD")" "$(json_str "$PREFETCH_HOURS")" "$(json_str "$CHECK_INTERVAL")"
+  _inst=""; [ -s "$TS_DIR/keybox.xml" ] && _inst=$(sha "$TS_DIR/keybox.xml")
+  printf '"candidates":['
+  _first=1
+  { echo "$TS_DIR/keybox.xml"; list_candidates; } | while read -r _f; do
+    [ -f "$_f" ] || continue
+    if validate_keybox "$_f"; then _ok=true; else _ok=false; fi
+    _ep=0; [ -n "$KB_NOTAFTER" ] && _ep=$(to_epoch "$KB_NOTAFTER")
+    _isinst=false; [ "$(sha "$_f")" = "$_inst" ] && _isinst=true
+    [ "$_first" = "1" ] || printf ','
+    _first=0
+    printf '{"file":%s,"label":%s,"gen":%s,"valid":%s,"installed":%s,"expiryEpoch":%s,"reason":%s}' \
+      "$(json_str "$_f")" "$(json_str "$(kb_label "$KB_DEVICEID")")" "${KB_GEN:-0}" "$_ok" "$_isinst" "$_ep" "$(json_str "$KB_REASON")"
+  done
+  printf ']}\n'
+}
+
+run_rollback() {
+  _b="$TS_DIR/keybox.xml.bak"
+  if validate_keybox "$_b"; then
+    log "rollback: restoring $(kb_label "$KB_DEVICEID") ($KB_REASON)"
+    install_keybox "$_b"
+    [ "$KB_CHANGED" = "1" ] && kill_google
+  else
+    log "rollback: previous keybox not usable: $KB_REASON"
+    return 1
+  fi
+}
+
+case "$MODE" in
+  inspect)
+    [ -n "$ARG" ] || { echo "usage: $0 inspect FILE"; exit 2; }
+    QUIET=1; refresh_revocation 0
+    echo "Keybox: $ARG"
+    if validate_keybox "$ARG" 1; then echo "RESULT: VALID - $(kb_label "$KB_DEVICEID") (gen $KB_GEN) $KB_REASON"; exit 0
+    else echo "RESULT: INVALID - $KB_REASON"; exit 1; fi ;;
+  json) run_json ;;
+  daemon) run_daemon ;;
+  stop) [ -s "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null; rm -f "$PIDFILE"; echo "daemon stopped" ;;
+  rollback) with_lock run_rollback ;;
+  daemon-run) MODE=daemon; with_lock run_check ;;
+  *) with_lock run_check ;;
+esac
