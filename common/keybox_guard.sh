@@ -10,6 +10,8 @@
 #   rollback      reinstall the previous keybox if it is still valid
 #   inspect FILE  print a full validation report for one keybox
 #   json          machine-readable status for the WebUI
+#   env           show detected root solution / tools (APatch, KernelSU, Magisk)
+#   start         start the daemon if not running
 #   stop          stop the daemon
 # DRY_RUN=1 = report only (no writes, no notifications, no network caching).
 #
@@ -70,14 +72,89 @@ esac
 [ -n "$GUARD_AUTO_DOWNLOAD" ] && AUTO_DOWNLOAD="$GUARD_AUTO_DOWNLOAD"
 [ -n "$GUARD_NO_NET" ] && NO_NET=1
 
-BB=/data/adb/ksu/bin/busybox
-[ -x "$BB" ] || BB=/data/adb/magisk/busybox
-[ -x "$BB" ] || BB=busybox
-RESETPROP=/data/adb/ksu/bin/resetprop
-[ -x "$RESETPROP" ] || RESETPROP=resetprop
+# ------------------------------------------------------- platform layer --
+# Runs unchanged under APatch, KernelSU (Next) and Magisk, or plain root.
+# Android tools (content, cmd, getprop) must resolve even from minimal root shells.
+case ":$PATH:" in *:/system/bin:*) ;; *) PATH="$PATH:/system/bin:/system/xbin:/vendor/bin" ;; esac
+export PATH
+ROOT_FILE="$STATE_DIR/root_impl"
+
+root_installed() { # impl -> true if that root solution's userspace is present
+  case "$1" in
+    apatch) [ -x /data/adb/ap/bin/apd ] ;;
+    ksu)    [ -x /data/adb/ksud ] ;;
+    magisk) [ -x /data/adb/magisk/magisk ] || [ -x /data/adb/magisk/magisk64 ] || \
+            [ -x /data/adb/magisk/magisk32 ] || [ -x /data/adb/magisk/busybox ] ;;
+    *) return 1 ;;
+  esac
+}
+
+# Detection order:
+#  1. env exported by the root manager to module scripts (service.sh, action.sh,
+#     installer): APATCH=true / KSU=true / MAGISK_VER_CODE
+#  2. what a manager-launched run recorded this boot (root_impl file newer than boot)
+#  3. live signals: magiskd running, SELinux root domain (KSU = su; Magisk and
+#     APatch = magisk)
+#  4. whichever root userspace is installed (leftovers can confuse this, hence last)
+ROOT_IMPL=""; ROOT_SRC=""
+if [ "$APATCH" = "true" ]; then ROOT_IMPL=apatch; ROOT_SRC=env
+elif [ "$KSU" = "true" ]; then ROOT_IMPL=ksu; ROOT_SRC=env
+elif [ -n "$MAGISK_VER_CODE" ]; then ROOT_IMPL=magisk; ROOT_SRC=env
+fi
+if [ -z "$ROOT_IMPL" ] && [ -s "$ROOT_FILE" ]; then
+  __saved=$(cat "$ROOT_FILE" 2>/dev/null)
+  __up=$(cut -d. -f1 /proc/uptime 2>/dev/null)
+  __mt=$(stat -c %Y "$ROOT_FILE" 2>/dev/null)
+  if [ -n "$__up" ] && [ -n "$__mt" ] && [ "$__mt" -ge $(( $(date +%s) - __up )) ] && root_installed "$__saved"; then
+    ROOT_IMPL=$__saved; ROOT_SRC=boot
+  fi
+fi
+if [ -z "$ROOT_IMPL" ]; then
+  __ctx=$(cat /proc/self/attr/current 2>/dev/null | tr -d '\0')
+  if pidof magiskd >/dev/null 2>&1 && root_installed magisk; then ROOT_IMPL=magisk; ROOT_SRC=live
+  else
+    case "$__ctx" in
+      *:su:*) root_installed ksu && { ROOT_IMPL=ksu; ROOT_SRC=live; } ;;
+      *:magisk:*) if root_installed apatch; then ROOT_IMPL=apatch; ROOT_SRC=live
+                  elif root_installed magisk; then ROOT_IMPL=magisk; ROOT_SRC=live; fi ;;
+    esac
+  fi
+fi
+if [ -z "$ROOT_IMPL" ]; then
+  for __r in apatch ksu magisk; do root_installed $__r && { ROOT_IMPL=$__r; ROOT_SRC=installed; break; }; done
+fi
+[ -n "$ROOT_IMPL" ] || { ROOT_IMPL=unknown; ROOT_SRC=none; }
+
+case "$ROOT_IMPL" in
+  apatch) __bbs="/data/adb/ap/bin/busybox /data/adb/ksu/bin/busybox /data/adb/magisk/busybox"
+          __rps="/data/adb/ap/bin/resetprop /data/adb/ksu/bin/resetprop" ;;
+  magisk) __bbs="/data/adb/magisk/busybox /data/adb/ap/bin/busybox /data/adb/ksu/bin/busybox"
+          __rps="" ;;   # Magisk: resetprop is a PATH symlink or a magisk applet (below)
+  *)      __bbs="/data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox"
+          __rps="/data/adb/ksu/bin/resetprop /data/adb/ap/bin/resetprop" ;;
+esac
+# busybox: root solution's own, then any on PATH, else none (toybox + /system/bin/awk).
+# GUARD_BUSYBOX=<path>|none overrides (testing).
+BB=""
+if [ -n "$GUARD_BUSYBOX" ]; then [ "$GUARD_BUSYBOX" = "none" ] || BB="$GUARD_BUSYBOX"
+else
+  for __b in $__bbs; do [ -x "$__b" ] && { BB=$__b; break; }; done
+  [ -z "$BB" ] && command -v busybox >/dev/null 2>&1 && BB=$(command -v busybox)
+fi
+# resetprop: root solution's own, then PATH (Magisk symlink), then `magisk resetprop`.
+RESETPROP=""
+for __b in $__rps; do [ -x "$__b" ] && { RESETPROP=$__b; break; }; done
+[ -z "$RESETPROP" ] && command -v resetprop >/dev/null 2>&1 && RESETPROP=$(command -v resetprop)
+if [ -z "$RESETPROP" ]; then
+  for __b in /data/adb/magisk/magisk /data/adb/magisk/magisk64 /data/adb/magisk/magisk32; do
+    [ -x "$__b" ] && { RESETPROP="$__b resetprop"; break; }
+  done
+fi
 CMD=/system/bin/cmd
 export LC_ALL=C
 [ "$DRY_RUN" = "1" ] || mkdir -p "$STATE_DIR" 2>/dev/null
+[ "$ROOT_SRC" = "env" ] && [ "$DRY_RUN" != "1" ] && [ "$(cat "$ROOT_FILE" 2>/dev/null)" != "$ROOT_IMPL" -o "$MODE" = "start" ] && \
+  echo "$ROOT_IMPL" >"$ROOT_FILE" 2>/dev/null
 TMPROOT="$STATE_DIR/.tmp.$$"
 [ -d "$STATE_DIR" ] && [ -w "$STATE_DIR" ] || TMPROOT="${TMPDIR:-/data/local/tmp}/kbguard.$$"
 LOCKDIR="$STATE_DIR/.lockdir"
@@ -141,7 +218,9 @@ download() { # url out
   if command -v curl >/dev/null 2>&1; then
     curl --connect-timeout 15 --max-time 60 -fsL "$1" -o "$2" 2>/dev/null && [ -s "$2" ] && return 0
   fi
-  $BB wget -T 20 --no-check-certificate -qO "$2" "$1" 2>/dev/null && [ -s "$2" ]
+  if [ -n "$BB" ]; then $BB wget -T 20 --no-check-certificate -qO "$2" "$1" 2>/dev/null && [ -s "$2" ] && return 0; fi
+  command -v wget >/dev/null 2>&1 && wget -T 20 -qO "$2" "$1" 2>/dev/null && [ -s "$2" ] && return 0
+  command -v toybox >/dev/null 2>&1 && toybox wget "$1" "$2" >/dev/null 2>&1 && [ -s "$2" ]
 }
 
 notify() { # tag title text
@@ -385,7 +464,9 @@ vendor=$_patch"
   fi
   if [ "$DRY_RUN" != "1" ]; then
     for _p in ro.build.version.security_patch ro.vendor.build.security_patch; do
-      [ "$(getprop "$_p" 2>/dev/null)" = "$_patch" ] || $RESETPROP -n "$_p" "$_patch" 2>/dev/null
+      [ "$(getprop "$_p" 2>/dev/null)" = "$_patch" ] && continue
+      if [ -n "$RESETPROP" ]; then $RESETPROP -n "$_p" "$_patch" 2>/dev/null
+      else log "patch: no resetprop found; $_p applies via system.prop after reboot"; fi
     done
   fi
 }
@@ -503,7 +584,7 @@ EOF
 # --------------------------------------------------------------------- main --
 run_check() {
   rotate_log
-  log "=== check (dry=$DRY_RUN${WHY:+ trigger=$WHY}) ==="
+  log "=== check (dry=$DRY_RUN${WHY:+ trigger=$WHY}, root=$ROOT_IMPL) ==="
   sync_pif
   [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && delete_rom_spoof
 
@@ -651,7 +732,7 @@ run_daemon() {
   if daemon_running && [ "$(cat "$PIDFILE")" != "$$" ]; then echo "daemon already running (pid $(cat "$PIDFILE"))"; return 0; fi
   echo $$ >"$PIDFILE"
   QUIET=1
-  log "daemon started (pid $$, poll ${POLL_INTERVAL}s, recheck ${CHECK_INTERVAL}s)"
+  log "daemon started (pid $$, root=$ROOT_IMPL via $ROOT_SRC, busybox=${BB:-none/toybox}, poll ${POLL_INTERVAL}s, recheck ${CHECK_INTERVAL}s)"
   _next=0; _lastfp=""
   while :; do
     [ -f "$GUARD_DIR/disable" ] || [ -f "$GUARD_DIR/remove" ] && { log "module disabled - daemon exiting"; break; }
@@ -702,7 +783,8 @@ run_json() {
   [ -f "$STATE_ENV" ] && . "$STATE_ENV"
   _d=0; daemon_running && _d=1
   _rev=""; [ -s "$REVOCATION_CACHE" ] && _rev=$($BB stat -c %Y "$REVOCATION_CACHE" 2>/dev/null)
-  printf '{"state":%s,"label":%s,"expiry":%s,"expiryEpoch":%s,"checkedEpoch":%s,"now":%s,"daemon":%s,"revocationEpoch":%s,' \
+  printf '{"root":%s,"rootSource":%s,' "$(json_str "$ROOT_IMPL")" "$(json_str "$ROOT_SRC")"
+  printf '"state":%s,"label":%s,"expiry":%s,"expiryEpoch":%s,"checkedEpoch":%s,"now":%s,"daemon":%s,"revocationEpoch":%s,' \
     "$(json_str "$STATE")" "$(json_str "$KB_LABEL")" "$(json_str "$(fmt_ts "$KB_EXPIRY")")" "${KB_EXPIRY_EPOCH:-0}" \
     "${CHECKED_EPOCH:-0}" "$(now_epoch)" "$_d" "${_rev:-0}"
   printf '"status":%s,' "$(json_str "$(cat "$STATUS" 2>/dev/null | head -n 1)")"
@@ -722,6 +804,31 @@ run_json() {
       "$(json_str "$_f")" "$(json_str "$(kb_label "$KB_DEVICEID")")" "${KB_GEN:-0}" "$_ok" "$_isinst" "$_ep" "$(json_str "$KB_REASON")"
   done
   printf ']}\n'
+}
+
+run_env() {
+  echo "Integrity Keybox Guard $(sed -n 's/^version=//p' "$GUARD_DIR/module.prop" 2>/dev/null) - environment"
+  echo "  root:       $ROOT_IMPL (detected via $ROOT_SRC)"
+  for __r in apatch ksu magisk; do root_installed $__r && echo "  installed:  $__r userspace present"; done
+  echo "  selinux:    $(cat /proc/self/attr/current 2>/dev/null | tr -d '\0')"
+  echo "  busybox:    ${BB:-none (using toybox / system tools)}"
+  echo "  resetprop:  ${RESETPROP:-NOT FOUND (patch props apply via system.prop after reboot)}"
+  __miss=""
+  for __t in awk od base64 sha256sum md5sum stat find pgrep pkill pidof setsid nohup sed grep cut tr head; do
+    if [ -n "$BB" ] && $BB --list 2>/dev/null | grep -qx "$__t"; then :
+    elif command -v "$__t" >/dev/null 2>&1; then :
+    else __miss="$__miss $__t"; fi
+  done
+  echo "  tools:      ${__miss:+MISSING:$__miss}${__miss:-all required tools available}"
+  __net=""; command -v curl >/dev/null 2>&1 && __net="curl"
+  [ -n "$BB" ] && $BB --list 2>/dev/null | grep -qx wget && __net="${__net:+$__net, }busybox wget"
+  echo "  network:    ${__net:-none (no curl/wget: GitHub fetch + revocation refresh disabled)}"
+  echo "  module:     $GUARD_DIR"
+  echo "  trickystore:$( [ -d "$TS_DIR" ] && echo " $TS_DIR" || echo " MISSING ($TS_DIR)")"
+  echo "  pif:        $( [ -s "$PIF_CANON" ] && echo "$PIF_CANON" || echo "no $PIF_CANON (template will seed it)")$( [ -d "$PIF_MODULE_DIR" ] && echo " + module" )"
+  echo "  watcher:    $(daemon_running && echo "running (pid $(cat "$PIDFILE"))" || echo stopped)"
+  [ "$ROOT_IMPL" = "magisk" ] && echo "  webui:      Magisk has no built-in WebUI - open it with WebUI X or KsuWebUI"
+  return 0
 }
 
 run_rollback() {
@@ -744,7 +851,14 @@ case "$MODE" in
     if validate_keybox "$ARG" 1; then echo "RESULT: VALID - $(kb_label "$KB_DEVICEID") (gen $KB_GEN) $KB_REASON"; exit 0
     else echo "RESULT: INVALID - $KB_REASON"; exit 1; fi ;;
   json) run_json ;;
+  env) run_env ;;
   daemon) run_daemon ;;
+  start)
+    if daemon_running; then echo "watcher already running (pid $(cat "$PIDFILE"))"
+    else
+      $BB setsid nohup sh "$SELF" daemon >/dev/null 2>&1 </dev/null &
+      sleep 1; daemon_running && echo "watcher started (pid $(cat "$PIDFILE"))" || echo "watcher starting"
+    fi ;;
   stop) stop_daemons; echo "daemon stopped" ;;
   rollback) with_lock run_rollback ;;
   daemon-run) MODE=daemon; with_lock run_check ;;

@@ -1,6 +1,6 @@
-# Integrity Keybox Guard (KernelSU module)
+# Integrity Keybox Guard (APatch / KernelSU / Magisk module)
 
-**Version:** v2.0.1 · **Author:** mcjosh ·
+**Version:** v2.1.0 · **Author:** mcjosh ·
 **Repo:** https://github.com/mcjosh-sys/integrity-keybox-guard-vili
 
 Automates the Play Integrity setup on a Xiaomi 11T Pro (vili) running
@@ -9,8 +9,9 @@ below; it does not replace them.
 
 ## Requirements
 
-- KernelSU Next (busybox at `/data/adb/ksu/bin/busybox`; Magisk busybox also works)
-- Zygisk Next
+- **Any root solution: APatch, KernelSU (Next) or Magisk.** The same zip runs on all three
+  (see *Platform support* below)
+- Zygisk (Zygisk Next, ReZygisk or Magisk's built-in)
 - PlayIntegrityFix (Inject-S): `/data/adb/pif.prop` is the canonical identity
 - TrickyStore (OSS): `/data/adb/tricky_store/`
 - Keyboxes from Yurikey (t.me/yuriiroot) or any other source
@@ -19,10 +20,35 @@ below; it does not replace them.
 
 1. Download `IntegrityKeyboxGuard-vX.Y.Z.zip`, or build it by zipping the repo
    contents (no `.git`) with the files at the archive root.
-2. Install it in KernelSU Manager → Modules → Install from storage, or run
-   `ksud module install <zip>`.
+2. Install it from the APatch / KernelSU / Magisk manager (Modules → Install), or run
+   `apd module install <zip>` / `ksud module install <zip>`.
 3. Reboot. The watcher starts automatically. Settings in
    `/data/adb/integrity_keybox_guard/guard.conf` survive updates.
+
+## Platform support
+
+The guard detects the active root solution at runtime and uses that platform's tools.
+
+| | APatch | KernelSU / Next | Magisk |
+|---|---|---|---|
+| busybox | `/data/adb/ap/bin/busybox` | `/data/adb/ksu/bin/busybox` | `/data/adb/magisk/busybox` |
+| resetprop | `/data/adb/ap/bin/resetprop` | `/data/adb/ksu/bin/resetprop` | PATH symlink or `magisk resetprop` |
+| Action button | yes | yes | Magisk 28+ |
+| WebUI | built in | built in | via WebUI X / KsuWebUI |
+| install | manager or `apd module install` | manager or `ksud module install` | Magisk app |
+
+Detection order:
+1. Env exported by the manager to module scripts (`APATCH`, `KSU`, `MAGISK_VER_CODE`).
+2. The value recorded by this boot's `service.sh`.
+3. Live signals: `magiskd` running, or the SELinux root domain (`su` = KernelSU,
+   `magisk` = Magisk/APatch).
+4. Whichever root userspace is installed.
+
+Because of this order, leftovers from a previous root (for example `/data/adb/ksu`
+after moving to APatch) don't confuse it. If no busybox exists at all, it falls back to
+toybox and `/system/bin/awk`.
+
+Run `keybox_guard.sh env` (or the WebUI **Environment** button) to see what was detected.
 
 ## Resident watcher (new in v2)
 
@@ -83,7 +109,7 @@ your `system=` choice is preserved.
 
 ## UI
 
-- **Module description** in KernelSU Manager shows live state, for example
+- **Module description** in the root manager shows live state, for example
   `🟢 Yurikey75 · expires 2026-12-16 06:14 UTC (10d 2h)`.
 - **WebUI**: live countdown, per-keybox verdicts, and buttons for Check now,
   Fetch from GitHub, Inspect, Dry run, Log, Start/Stop watcher and Rollback,
@@ -97,7 +123,7 @@ your `system=` choice is preserved.
 - Log: `/data/adb/integrity_keybox_guard/guard.log` (rotates at 256 KB)
 - Backups: `/data/adb/integrity_keybox_guard/backups/` (8 newest) and
   `tricky_store/keybox.xml.bak`
-- CLI: `keybox_guard.sh action|fetch|rollback|inspect FILE|json|daemon|stop`;
+- CLI: `keybox_guard.sh action|fetch|rollback|inspect FILE|json|env|start|stop|daemon`;
   `DRY_RUN=1` reports without changing anything.
 
 ## Manual renewal (Telegram gets new keys first)
@@ -108,6 +134,24 @@ minute you should get an "Installed keybox" notification. Then re-check Play
 Integrity.
 
 ## Changelog
+
+### v2.1.0 (2026-12-06)
+- Platform agnostic: one zip for APatch, KernelSU (Next) and Magisk. Layered root
+  detection (manager env → value recorded at boot → live magiskd/SELinux domain →
+  installed userspace), so leftovers from a previous root can't win.
+- Per-platform busybox and resetprop, including Magisk's `magisk resetprop` applet;
+  runs without busybox on toybox + `/system/bin/awk`; non-busybox wget fallbacks
+- New `env` diagnostic command and WebUI Environment button; the dashboard shows the root
+- Installer prints the detected root, plus Magisk notes (WebUI host, Action needs 28+)
+
+### v2.0.2 (2026-12-06)
+- APatch support: detects APatch / KernelSU / Magisk (launch env first, then installed
+  manager) and uses that root's busybox and resetprop. Under APatch v2.0.1 only worked
+  via leftover `/data/adb/ksu` files.
+- New `start` command: one watcher launcher for service.sh, Action and the WebUI
+  (no hardcoded busybox path in the WebUI any more)
+- Adds `/system/bin` to PATH when started from minimal root shells (`content`, `cmd`)
+- Log, daemon banner and JSON show the detected root implementation
 
 ### v2.0.1 (2026-12-06)
 - Fix: every non-dry check failed with "another check is still running; giving up".

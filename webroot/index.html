@@ -55,6 +55,7 @@
     <button class="alt" onclick="inspect()">Inspect installed</button>
     <button class="alt" onclick="act('dry')">Dry run</button>
     <button class="alt" onclick="showLog()">Log</button>
+    <button class="alt" onclick="act('env')">Environment</button>
     <button class="alt" id="dbtn" onclick="toggleDaemon()">Watcher</button>
     <button class="danger" onclick="if(confirm('Reinstall the previous keybox (only if still valid)?')) act('rollback')">Rollback</button>
   </div>
@@ -79,13 +80,12 @@
 <script>
 const G = '/data/adb/modules/integrity_keybox_guard/common/keybox_guard.sh';
 const SD = '/data/adb/integrity_keybox_guard';
-const BB = '/data/adb/ksu/bin/busybox';
 let S = null, timer = null;
 
-// KernelSU WebUI bridge: ksu.exec(cmd, optionsJson, callbackName) is callback-based.
+// KernelSU / APatch WebUI bridge: ksu.exec(cmd, optionsJson, callbackName) is callback-based.
 function exec(cmd) {
   return new Promise(resolve => {
-    if (typeof ksu === 'undefined') { resolve({ errno: 1, stdout: '', stderr: 'ksu bridge unavailable (open from KernelSU Manager)' }); return; }
+    if (typeof ksu === 'undefined') { resolve({ errno: 1, stdout: '', stderr: 'ksu bridge unavailable (open from the APatch / KernelSU manager)' }); return; }
     const cb = 'kbg_cb_' + Date.now() + '_' + Math.floor(Math.random() * 1e6);
     window[cb] = (errno, stdout, stderr) => { delete window[cb]; resolve({ errno, stdout, stderr }); };
     try { ksu.exec(cmd, '{}', cb); } catch (e) { delete window[cb]; resolve({ errno: 1, stdout: '', stderr: String(e) }); }
@@ -129,7 +129,7 @@ async function refresh() {
   } else { dot.style.background = 'var(--dim)'; st.textContent = 'Not checked yet'; }
   document.getElementById('meta').innerHTML =
     (S.expiry ? 'Expires ' + esc(S.expiry) + '<br>' : '') +
-    'Last check ' + ago(S.checkedEpoch) + ' · revocation list ' + ago(S.revocationEpoch) + '<br>' +
+    'Root: ' + esc(S.root || '?') + ' · last check ' + ago(S.checkedEpoch) + ' · revocation list ' + ago(S.revocationEpoch) + '<br>' +
     '<span class="badge ' + (S.daemon ? 'ok">watcher running' : 'bad">watcher stopped') + '</span>';
   document.getElementById('dbtn').textContent = S.daemon ? 'Stop watcher' : 'Start watcher';
   const kbs = document.getElementById('kbs');
@@ -167,7 +167,7 @@ async function showLog() {
 }
 async function toggleDaemon() {
   if (S && S.daemon) await exec('sh ' + G + ' stop');
-  else await exec(BB + ' setsid nohup sh ' + G + ' daemon >/dev/null 2>&1 &');
+  else await exec('sh ' + G + ' start');
   setTimeout(refresh, 1500);
 }
 async function saveCfg() {
@@ -184,7 +184,7 @@ async function saveCfg() {
   const keys = 'AUTO_DOWNLOAD|NOTIFY|ARCHIVE_DEAD|PREFETCH_HOURS|CHECK_INTERVAL';
   const cmd = "f=" + SD + "/guard.conf; { grep -vE '^(" + keys + ")=|^# Written by' \"$f\" 2>/dev/null; printf '%s\\n' " +
     lines.map(l => "'" + l + "'").join(' ') + "; } > \"$f.tmp\" && mv \"$f.tmp\" \"$f\" && " +
-    "sh " + G + " stop >/dev/null; " + BB + " setsid nohup sh " + G + " daemon >/dev/null 2>&1 &";
+    "sh " + G + " stop >/dev/null; sh " + G + " start";
   await exec(cmd);
   out('Settings saved; watcher restarted.');
   setTimeout(refresh, 1500);
