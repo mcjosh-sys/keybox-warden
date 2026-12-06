@@ -80,7 +80,14 @@ export LC_ALL=C
 [ "$DRY_RUN" = "1" ] || mkdir -p "$STATE_DIR" 2>/dev/null
 TMPROOT="$STATE_DIR/.tmp.$$"
 [ -d "$STATE_DIR" ] && [ -w "$STATE_DIR" ] || TMPROOT="${TMPDIR:-/data/local/tmp}/kbguard.$$"
-trap 'rm -rf "$TMPROOT"' EXIT INT TERM
+LOCKDIR="$STATE_DIR/.lockdir"
+__LOCKED=0
+cleanup() {
+  rm -rf "$TMPROOT"
+  [ "$__LOCKED" = "1" ] && [ "$(cat "$LOCKDIR/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCKDIR"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
 
 # ------------------------------------------------------------------ utils --
 log() {
@@ -602,11 +609,29 @@ checked=$(date '+%Y-%m-%d %H:%M:%S') mode=$MODE dry=$DRY_RUN changed=$CHANGED"
   [ "$QUIET" = "1" ] || echo "$_status"
 }
 
+# Portable lock: atomic mkdir + owner pid. Works under mksh (/system/bin/sh,
+# used by the WebUI) and busybox ash alike; busybox flock has no -w and mksh
+# closes exec'd fds >2 in children, so flock-on-fd is unusable here.
 with_lock() {
   if [ "$DRY_RUN" = "1" ]; then "$@"; return; fi
-  exec 9>"$STATE_DIR/.lock"
-  $BB flock -w 120 9 2>/dev/null; _rc=$?
-  [ "$_rc" -eq 0 ] || [ "$_rc" -eq 127 ] || { log "another check is still running; giving up"; return 1; }
+  __waited=0
+  until mkdir "$LOCKDIR" 2>/dev/null; do
+    __holder=$(cat "$LOCKDIR/pid" 2>/dev/null)
+    if [ -n "$__holder" ] && ! kill -0 "$__holder" 2>/dev/null; then
+      rm -rf "$LOCKDIR"; continue                      # holder died: stale lock
+    fi
+    if [ -z "$__holder" ] && [ -n "$($BB find "$LOCKDIR" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
+      rm -rf "$LOCKDIR"; continue                      # pid never written: stale
+    fi
+    if [ "$__waited" -ge 120 ]; then
+      log "another check (pid ${__holder:-?}) is still running after 120s; giving up"
+      return 1
+    fi
+    [ "$__waited" = "0" ] && [ "$QUIET" != "1" ] && echo "- waiting for running check (pid ${__holder:-?})..."
+    sleep 2; __waited=$((__waited + 2))
+  done
+  echo $$ >"$LOCKDIR/pid"
+  __LOCKED=1
   "$@"
 }
 
@@ -652,6 +677,21 @@ run_daemon() {
     sleep "$POLL_INTERVAL"
   done
   [ "$(cat "$PIDFILE" 2>/dev/null)" = "$$" ] && rm -f "$PIDFILE"
+}
+
+stop_daemons() {
+  # Every watcher process (pidfile owner and any strays), plus their sleep children.
+  __pids=$( { cat "$PIDFILE" 2>/dev/null; $BB pgrep -f 'keybox_guard.sh daemon$' 2>/dev/null; } | sort -u | grep -vx "$$")
+  rm -f "$PIDFILE"
+  [ -n "$__pids" ] || return 0
+  for __p in $__pids; do $BB pkill -P "$__p" 2>/dev/null; kill "$__p" 2>/dev/null; done
+  __i=0
+  while [ "$__i" -lt 5 ]; do
+    __alive=""; for __p in $__pids; do kill -0 "$__p" 2>/dev/null && __alive="$__alive $__p"; done
+    [ -z "$__alive" ] && return 0
+    sleep 1; __i=$((__i + 1))
+  done
+  for __p in $__alive; do kill -9 "$__p" 2>/dev/null; done
 }
 
 json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr -d '\n\r\t')"; }
@@ -705,7 +745,7 @@ case "$MODE" in
     else echo "RESULT: INVALID - $KB_REASON"; exit 1; fi ;;
   json) run_json ;;
   daemon) run_daemon ;;
-  stop) [ -s "$PIDFILE" ] && kill "$(cat "$PIDFILE")" 2>/dev/null; rm -f "$PIDFILE"; echo "daemon stopped" ;;
+  stop) stop_daemons; echo "daemon stopped" ;;
   rollback) with_lock run_rollback ;;
   daemon-run) MODE=daemon; with_lock run_check ;;
   *) with_lock run_check ;;

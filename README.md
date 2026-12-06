@@ -1,6 +1,6 @@
 # Integrity Keybox Guard (KernelSU module)
 
-**Version:** v2.0.0 · **Author:** mcjosh ·
+**Version:** v2.0.1 · **Author:** mcjosh ·
 **Repo:** https://github.com/mcjosh-sys/integrity-keybox-guard-vili
 
 Automates the Play Integrity setup on a Xiaomi 11T Pro (vili) running
@@ -108,6 +108,14 @@ minute you should get an "Installed keybox" notification. Then re-check Play
 Integrity.
 
 ## Changelog
+
+### v2.0.1 (2026-12-06)
+- Fix: every non-dry check failed with "another check is still running; giving up".
+  Busybox `flock` has no `-w`, and mksh (`/system/bin/sh`, used by the WebUI) closes
+  `exec`'d fds in children. Replaced with a portable mkdir + PID lock that clears stale
+  locks; a second check now waits up to 120 s instead of failing.
+- Fix: the daemon ignored SIGTERM (non-exiting TERM trap); `stop` now stops all
+  watcher processes and their sleep children, with SIGKILL as a fallback
 
 ### v2.0.0 (2026-12-06)
 - Resident watcher daemon: inbox, keybox tamper, expiry deadlines, 30-min re-check
