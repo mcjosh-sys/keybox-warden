@@ -1,178 +1,221 @@
-# Integrity Keybox Guard (APatch / KernelSU / Magisk module)
+# Integrity Keybox Guard
 
-**Version:** v2.3.0 · **Author:** mcjosh ·
-**Repo:** https://github.com/mcjosh-sys/integrity-keybox-guard
+[![Release](https://img.shields.io/github/v/release/mcjosh-sys/integrity-keybox-guard)](https://github.com/mcjosh-sys/integrity-keybox-guard/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/mcjosh-sys/integrity-keybox-guard/total)](https://github.com/mcjosh-sys/integrity-keybox-guard/releases)
 
-Keeps a valid keybox installed for TrickyStore on any rooted Android device, and
-keeps the Play Integrity setup around it consistent. It manages the shared
-configuration of the modules below; it does not replace them. Nothing
-device-specific ships with it (see *Device support*).
+A root module for APatch, KernelSU and Magisk that keeps a valid keybox installed for
+TrickyStore.
+
+Keyboxes expire and get revoked. When that happens, Play Integrity quietly drops from
+STRONG to BASIC, and you usually find out when an app stops working. This module checks
+the installed keybox continuously, swaps in a valid one when one is available, and tells
+you before the current one runs out.
+
+## Features
+
+- Validates every certificate in a keybox: expiry, chain, revocation status and private
+  key match
+- Installs new keyboxes from your Download folder within about a minute, with no reboot
+- Fetches the latest public Yurikey keybox when yours is about to expire
+- Restores the best keybox if something else overwrites `keybox.xml`
+- Falls back to a BASIC-only safe mode when no valid keybox exists, and undoes it when one
+  returns
+- Notifies you 24 h and 6 h before expiry
+- Optional Play Integrity Fix integration: keeps the PIF config and security patch level
+  consistent
+- WebUI with live status, per-keybox verdicts, a certificate viewer and settings
 
 ## Requirements
 
-- **Any root solution: APatch, KernelSU (Next) or Magisk.** The same zip runs on all three
-  (see *Platform support* below)
-- TrickyStore (or TrickyStore OSS): `/data/adb/tricky_store/` - **required**
-- Optional: a Play Integrity Fix variant (Inject / Inject-S, PlayIntegrityFork,
-  chiteroman PIF) plus Zygisk (Zygisk Next, ReZygisk or Magisk's built-in)
-- Keyboxes from Yurikey (t.me/yuriiroot) or any other source
+- APatch, KernelSU (or KernelSU Next) or Magisk
+- [TrickyStore](https://github.com/5ec1cff/TrickyStore) or TrickyStore OSS
+- Optional: a Play Integrity Fix module and Zygisk
 
-## Install
+## Installation
 
-1. Download `IntegrityKeyboxGuard-vX.Y.Z.zip`, or build it by zipping the repo
-   contents (no `.git`) with the files at the archive root.
-2. Install it from the APatch / KernelSU / Magisk manager (Modules → Install), or run
-   `apd module install <zip>` / `ksud module install <zip>`.
-3. Reboot. The watcher starts automatically. Settings in
-   `/data/adb/integrity_keybox_guard/guard.conf` survive updates.
+1. Download the latest zip from [Releases](https://github.com/mcjosh-sys/integrity-keybox-guard/releases/latest).
+2. Install it from your root manager (Modules > Install from storage).
+3. Reboot.
 
-## Platform support
+The watcher starts on boot. Later updates appear in the root manager's module list.
 
-The guard detects the active root solution at runtime and uses that platform's tools.
+## Adding keyboxes
+
+Put a keybox XML file in `Download/Keybox/`. The module validates it and, if it is the
+best valid one available, installs it within about a minute. Files named
+`Yurikey*.xml` in `Download/Telegram/` are picked up as well.
+
+Candidates are ranked by Yurikey generation, then by expiry date. Files in
+`Download/Keybox/` that can never become valid (expired, revoked or malformed) are moved
+to `Download/Keybox/rejected/`.
+
+When nothing valid is available, or the installed keybox has less than 36 hours left, the
+module downloads the current key from the Yurikey GitHub repository. Downloaded keys are
+validated like any other file.
+
+## How it works
+
+### Validation
+
+Each keybox is parsed with a small DER/X.509 reader written in awk, so no extra binaries
+are needed. A keybox is accepted only if:
+
+- every certificate in every key (ECDSA and RSA) is within its validity period
+- each certificate is issued by the next one in the chain
+- the chain does not end in an AOSP software attestation root
+- no certificate serial appears on Google's
+  [attestation revocation list](https://android.googleapis.com/attestation/status)
+- the private key matches the leaf certificate's public key
+
+### Watcher
+
+A background process checks file sizes and modification times every 60 seconds. It runs a
+full check when:
+
+- a new file appears in the inbox
+- `keybox.xml` or `target.txt` is changed by something else
+- the installed keybox reaches its expiry time
+- TrickyStore is installed
+- 30 minutes have passed since the last full check
+
+The revocation list is cached for 6 hours. If the system clock hasn't synced yet after
+boot, keybox decisions are postponed for 2 minutes.
+
+### Safe mode
+
+Without a valid keybox, Google Play services, the Play Store and Google Services Framework
+are removed from TrickyStore's `target.txt`. That keeps BASIC integrity working instead
+of failing outright. Their original lines are saved and put back as soon as a valid keybox
+is installed. Play services are restarted after every keybox or target change so the
+result applies immediately.
+
+## Compatibility
+
+### Root solutions
+
+The root solution is detected at runtime, so one zip works on all three. Files left over
+from a previously installed root solution are ignored.
 
 | | APatch | KernelSU / Next | Magisk |
 |---|---|---|---|
-| busybox | `/data/adb/ap/bin/busybox` | `/data/adb/ksu/bin/busybox` | `/data/adb/magisk/busybox` |
-| resetprop | `/data/adb/ap/bin/resetprop` | `/data/adb/ksu/bin/resetprop` | PATH symlink or `magisk resetprop` |
-| Action button | yes | yes | Magisk 28+ |
-| WebUI | built in | built in | via WebUI X / KsuWebUI |
-| install | manager or `apd module install` | manager or `ksud module install` | Magisk app |
+| Action button | Yes | Yes | Magisk 28+ |
+| WebUI | Built in | Built in | WebUI X or KsuWebUI app |
+| Tools used | `/data/adb/ap/bin` | `/data/adb/ksu/bin` | `/data/adb/magisk` |
 
-Detection order:
-1. Env exported by the manager to module scripts (`APATCH`, `KSU`, `MAGISK_VER_CODE`).
-2. The value recorded by this boot's `service.sh`.
-3. Live signals: `magiskd` running, or the SELinux root domain (`su` = KernelSU,
-   `magisk` = Magisk/APatch).
-4. Whichever root userspace is installed.
+If no busybox is available, the module falls back to toybox.
 
-Because of this order, leftovers from a previous root (for example `/data/adb/ksu`
-after moving to APatch) don't confuse it. If no busybox exists at all, it falls back to
-toybox and `/system/bin/awk`.
+### Play Integrity Fix
 
-Run `keybox_guard.sh env` (or the WebUI **Environment** button) to see what was detected.
+Play Integrity Fix is optional. The module detects which variant is installed and only
+changes what it recognises.
 
-## Device support
-
-The keybox side (validation, ranking, install, safe mode, watcher) is the same on every
-device. The integrations adapt to what is installed and default to `auto`, which only
-acts where it is known to be safe:
-
-| Detected | PIF config | Security patch | ROM `spoof_pif_config` |
+| Installed | PIF config | Security patch | ROM spoof setting |
 |---|---|---|---|
-| PIF Inject / Inject-S | `/data/adb/pif.prop` managed: spoof flags enforced, module copy synced | aligned to its `SECURITY_PATCH` | deleted |
-| PlayIntegrityFork (osm0sis) | read-only (`custom.pif.json` / `.prop`) | aligned to its `SECURITY_PATCH` | deleted |
-| chiteroman PIF / other | read-only (`pif.json`) | aligned if it defines one | deleted |
-| no PIF module | - | left stock | left alone |
-| no TrickyStore | - | - | - (module reports it) |
+| PIF Inject / Inject-S | Managed | Aligned | Removed |
+| PlayIntegrityFork | Read only | Aligned | Removed |
+| Other PIF variants | Read only | Aligned if defined | Removed |
+| None | Not touched | Not touched | Not touched |
 
-"Aligned" means `ro.build.version.security_patch` / `ro.vendor.build.security_patch`
-(via `system.prop` + resetprop) and TrickyStore `boot=`/`vendor=`; your `system=` choice
-is kept. Override each piece with `PIF_SYNC`, `PATCH_SYNC` or `ROM_SPOOF_CLEANUP`
-(`auto` / `1` / `0`) in `guard.conf`. `env` shows what was detected.
+- **Managed:** the spoof flags in `PIF_ENFORCE` are enforced in `/data/adb/pif.prop`, and the
+  file is copied into the PIF module.
+- **Aligned:** `ro.build.version.security_patch`, `ro.vendor.build.security_patch` and
+  TrickyStore's `boot=`/`vendor=` patch levels are set to the `SECURITY_PATCH` in your PIF
+  config. Your `system=` setting is left as it is.
+- **ROM spoof setting:** some custom ROMs ship their own Pixel spoof
+  (`settings secure spoof_pif_config`), which conflicts with PIF. It is only removed when a
+  PIF module is installed to replace it.
 
-Tested on: Xiaomi 11T Pro (vili), Infinity-X / Android 17, APatch, PIF Inject-S,
-TrickyStore OSS.
+The module doesn't ship a fingerprint; use the one your PIF module provides or your own.
 
-## Resident watcher (new in v2)
+## Configuration
 
-`service.sh` starts a daemon after boot. Every 60 s it takes a cheap
-fingerprint (stat only) of the inbox, `keybox.xml`, `target.txt` and
-`pif.prop`, and runs a full check when:
+Edit `/data/adb/integrity_keybox_guard/guard.conf`, or use the Settings panel in the
+WebUI. This file is kept across updates. The defaults and their descriptions are in the
+module's [`guard.conf`](guard.conf).
 
-- a file lands in the inbox → a new keybox is installed within about a minute, with no Action or reboot needed;
-- `keybox.xml` is overwritten (for example by the Yurikey module's Action) → the
-  best valid keybox is put back;
-- the keybox hits its expiry → BASIC-only safe mode starts right at the deadline,
-  not at the next reboot;
-- 24 h / 6 h before expiry → a warning notification;
-- every 30 min → the revocation list is refreshed (6 h cache) and, when a PIF module is
-  installed, the ROM's `spoof_pif_config` is deleted again if it came back;
-- TrickyStore gets installed → it is picked up without a reboot.
+| Option | Default | Description |
+|---|---|---|
+| `INBOX_GLOBS` | `Download/Keybox/*.xml`, `Download/Telegram/[Yy]urikey*.xml` | Where to look for new keyboxes |
+| `AUTO_DOWNLOAD` | `1` | Fetch the Yurikey key when needed |
+| `PREFETCH_HOURS` | `36` | Fetch early when less than this is left |
+| `CHECK_REVOCATION` | `1` | Check serials against Google's revocation list |
+| `CHECK_INTERVAL` | `1800` | Seconds between full checks |
+| `POLL_INTERVAL` | `60` | Seconds between change checks |
+| `NOTIFY` | `1` | Show notifications |
+| `WARN_HOURS` | `24 6` | When to warn before expiry |
+| `ARCHIVE_DEAD` | `1` | Move unusable keyboxes to `rejected/` |
+| `KILL_GMS_ON_CHANGE` | `1` | Restart Play services after a change |
+| `PIF_SYNC` | `auto` | Manage the PIF Inject config |
+| `PATCH_SYNC` | `auto` | Align the security patch level |
+| `ROM_SPOOF_CLEANUP` | `auto` | Remove the ROM's spoof setting |
+| `TS_DIR` | `/data/adb/tricky_store` | TrickyStore directory |
 
-If the clock isn't synced yet after boot, it skips keybox decisions and retries
-in 2 min.
+`auto` acts only in the cases listed under [Play Integrity Fix](#play-integrity-fix).
+`1` always acts and `0` never does.
 
-## Validation (every key, every certificate)
+## Usage
 
-A small DER/X.509 parser (`common/der.awk`, busybox awk) checks:
+### WebUI
 
-- the validity window of **every** certificate in **every** key (ECDSA + RSA);
-- chain linkage: each issuer must equal the next certificate's subject;
-- AOSP *software* attestation roots are rejected;
-- the Google attestation revocation list is checked for **every** serial,
-  intermediates included;
-- the private key must match the leaf certificate's public key (EC point / RSA
-  modulus), which catches corrupted or mismatched keyboxes.
+Open the module in your root manager to see the installed keybox, a countdown to its
+expiry, and a verdict for every keybox found. Available actions:
 
-`keybox_guard.sh inspect FILE` prints the full per-certificate report.
+- **Check now**
+- **Fetch latest**
+- **Dry run:** shows what a check would change without changing anything
+- **Rollback:** restores the previous keybox
 
-## Keybox sources and ranking
+The **Environment** and **Log** panels show what was detected and what the module did.
 
-1. `Download/Keybox/*.xml` and `Download/Telegram/Yurikey*.xml`
-2. the installed keybox
-3. Yurikey's GitHub `key`, fetched when nothing valid exists **or** the installed
-   keybox has less than 36 h left (rate-limited, validated like everything else)
+The module description in the root manager also shows the current state, for example
+`🟢 Yurikey75 · expires 2026-12-16 06:14 UTC (8d 18h)`.
 
-Highest Yurikey generation wins, then the latest expiry. Inbox files that are
-permanently dead (expired, revoked, broken) are moved to `Download/Keybox/rejected/`.
+### Command line
 
-## Safe mode
+```sh
+G=/data/adb/modules/integrity_keybox_guard/common/keybox_guard.sh
 
-With no valid keybox, `com.google.android.gms`, `com.android.vending` and
-`com.google.android.gsf` are detached from `target.txt`. Their exact lines,
-including `!`/`?` suffixes, are saved and restored automatically when a valid
-keybox returns. GMS integrity processes are restarted after every keybox or
-target change.
+su -c "sh $G action"            # run a full check now
+su -c "sh $G fetch"             # fetch the latest Yurikey key
+su -c "sh $G rollback"          # restore the previous keybox
+su -c "sh $G inspect FILE"      # per-certificate report for a keybox
+su -c "sh $G env"               # show detected root, TrickyStore and PIF
+su -c "sh $G start"             # start the watcher (stop to stop it)
+su -c "DRY_RUN=1 sh $G action"  # report without changing anything
+```
 
-## Other duties
+### Files
 
-With PIF Inject / Inject-S, `/data/adb/pif.prop` is canonical: it is synced to the PIF
-module and `PIF_ENFORCE` (default `spoofBuild/Props/VendingBuild=true`, `DEBUG=false`) is
-enforced. With any PIF that defines `SECURITY_PATCH`, the security patch is aligned as
-described under *Device support*. The module never ships a fingerprint; bring your own.
+| Path | Contents |
+|---|---|
+| `/data/adb/integrity_keybox_guard/guard.conf` | Your settings |
+| `/data/adb/integrity_keybox_guard/guard.log` | Log, rotated at 256 KB |
+| `/data/adb/integrity_keybox_guard/backups/` | The 8 most recent replaced keyboxes |
+| `/data/adb/tricky_store/keybox.xml.bak` | The last valid keybox, used by Rollback |
 
-## UI
+Uninstalling the module stops the watcher and removes its state directory. Your keyboxes
+and TrickyStore config are kept.
 
-- **Module description** in the root manager shows live state, for example
-  `🟢 Yurikey75 · expires 2026-12-16 06:14 UTC (10d 2h)`.
-- **WebUI**: live countdown and per-keybox verdicts. Check now, Fetch latest, Dry run and
-  Rollback run in the background with a live progress card and a plain-language result.
-  Also has a certificate chain viewer, Environment and Log sheets, watcher control and
-  Settings.
-- **Notifications**: keybox installed, expiry warnings, safe mode on/off.
+## Building and releasing
 
-## Files
+```sh
+python3 tools/build_zip.py
+```
 
-- Defaults: module `guard.conf`. Overrides (kept across updates):
-  `/data/adb/integrity_keybox_guard/guard.conf`
-- Log: `/data/adb/integrity_keybox_guard/guard.log` (rotates at 256 KB)
-- Backups: `/data/adb/integrity_keybox_guard/backups/` (8 newest) and
-  `tricky_store/keybox.xml.bak`
-- CLI: `keybox_guard.sh action|fetch|rollback|inspect FILE|json|env|start|stop|daemon`;
-  `DRY_RUN=1` reports without changing anything.
+This builds `IntegrityKeyboxGuard-<version>.zip` from the repository and updates
+`update.json` for the version in `module.prop`. To release:
 
-## Manual renewal (Telegram gets new keys first)
+1. Bump `version` and `versionCode` in `module.prop` and add an entry to
+   [CHANGELOG.md](CHANGELOG.md).
+2. Build the zip, then commit and push `main`.
+3. Create a GitHub release tagged with the version, with the zip attached.
 
-Save the newest `YurikeyXX.xml` from t.me/yuriiroot. Telegram's own
-`Download/Telegram` folder is watched too, so that is enough. Within about a
-minute you should get an "Installed keybox" notification. Then re-check Play
-Integrity.
+Root managers read `update.json` from `main`, so the update appears once the release
+exists.
 
-## Updates
+## Credits
 
-`module.prop` has an `updateJson` entry pointing at
-[`update.json`](https://raw.githubusercontent.com/mcjosh-sys/integrity-keybox-guard/main/update.json), so APatch, KernelSU
-and Magisk show an **Update** button in the module list when a newer release is published.
-The changelog shown there comes from [`CHANGELOG.md`](CHANGELOG.md).
-
-### Releasing (maintainer)
-
-1. Bump `version=` and `versionCode=` in `module.prop`, then add a `CHANGELOG.md` entry.
-2. `python3 tools/build_zip.py` builds `IntegrityKeyboxGuard-<version>.zip` (repo root
-   contents, without `.git`, `tools/` or `update.json`) and rewrites `update.json` for that version.
-3. Commit and push `main`, then create the GitHub release `<version>` with the zip attached.
-   The update URL resolves once the release exists.
-
-## Changelog
-
-See [CHANGELOG.md](CHANGELOG.md).
+- [TrickyStore](https://github.com/5ec1cff/TrickyStore) by 5ec1cff
+- [Play Integrity Fix](https://github.com/chiteroman/PlayIntegrityFix) by chiteroman, and
+  its forks by osm0sis and KOWX712
+- [Yurikey](https://github.com/Yurii0307/yurikey) by Yurii0307
