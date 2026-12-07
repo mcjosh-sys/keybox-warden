@@ -1,19 +1,20 @@
 # Integrity Keybox Guard (APatch / KernelSU / Magisk module)
 
-**Version:** v2.2.0 · **Author:** mcjosh ·
+**Version:** v2.3.0 · **Author:** mcjosh ·
 **Repo:** https://github.com/mcjosh-sys/integrity-keybox-guard
 
-Automates the Play Integrity setup on a Xiaomi 11T Pro (vili) running
-Infinity-X / Android 17. It manages the shared configuration of the modules
-below; it does not replace them.
+Keeps a valid keybox installed for TrickyStore on any rooted Android device, and
+keeps the Play Integrity setup around it consistent. It manages the shared
+configuration of the modules below; it does not replace them. Nothing
+device-specific ships with it (see *Device support*).
 
 ## Requirements
 
 - **Any root solution: APatch, KernelSU (Next) or Magisk.** The same zip runs on all three
   (see *Platform support* below)
-- Zygisk (Zygisk Next, ReZygisk or Magisk's built-in)
-- PlayIntegrityFix (Inject-S): `/data/adb/pif.prop` is the canonical identity
-- TrickyStore (OSS): `/data/adb/tricky_store/`
+- TrickyStore (or TrickyStore OSS): `/data/adb/tricky_store/` - **required**
+- Optional: a Play Integrity Fix variant (Inject / Inject-S, PlayIntegrityFork,
+  chiteroman PIF) plus Zygisk (Zygisk Next, ReZygisk or Magisk's built-in)
 - Keyboxes from Yurikey (t.me/yuriiroot) or any other source
 
 ## Install
@@ -50,6 +51,28 @@ toybox and `/system/bin/awk`.
 
 Run `keybox_guard.sh env` (or the WebUI **Environment** button) to see what was detected.
 
+## Device support
+
+The keybox side (validation, ranking, install, safe mode, watcher) is the same on every
+device. The integrations adapt to what is installed and default to `auto`, which only
+acts where it is known to be safe:
+
+| Detected | PIF config | Security patch | ROM `spoof_pif_config` |
+|---|---|---|---|
+| PIF Inject / Inject-S | `/data/adb/pif.prop` managed: spoof flags enforced, module copy synced | aligned to its `SECURITY_PATCH` | deleted |
+| PlayIntegrityFork (osm0sis) | read-only (`custom.pif.json` / `.prop`) | aligned to its `SECURITY_PATCH` | deleted |
+| chiteroman PIF / other | read-only (`pif.json`) | aligned if it defines one | deleted |
+| no PIF module | - | left stock | left alone |
+| no TrickyStore | - | - | - (module reports it) |
+
+"Aligned" means `ro.build.version.security_patch` / `ro.vendor.build.security_patch`
+(via `system.prop` + resetprop) and TrickyStore `boot=`/`vendor=`; your `system=` choice
+is kept. Override each piece with `PIF_SYNC`, `PATCH_SYNC` or `ROM_SPOOF_CLEANUP`
+(`auto` / `1` / `0`) in `guard.conf`. `env` shows what was detected.
+
+Tested on: Xiaomi 11T Pro (vili), Infinity-X / Android 17, APatch, PIF Inject-S,
+TrickyStore OSS.
+
 ## Resident watcher (new in v2)
 
 `service.sh` starts a daemon after boot. Every 60 s it takes a cheap
@@ -62,8 +85,9 @@ fingerprint (stat only) of the inbox, `keybox.xml`, `target.txt` and
 - the keybox hits its expiry → BASIC-only safe mode starts right at the deadline,
   not at the next reboot;
 - 24 h / 6 h before expiry → a warning notification;
-- every 30 min → the revocation list is refreshed (6 h cache) and the ROM's
-  `spoof_pif_config` is deleted again if it came back.
+- every 30 min → the revocation list is refreshed (6 h cache) and, when a PIF module is
+  installed, the ROM's `spoof_pif_config` is deleted again if it came back;
+- TrickyStore gets installed → it is picked up without a reboot.
 
 If the clock isn't synced yet after boot, it skips keybox decisions and retries
 in 2 min.
@@ -102,10 +126,10 @@ target change.
 
 ## Other duties
 
-The PIF identity (`/data/adb/pif.prop` is canonical) is synced to the PIF module.
-`spoofBuild/Props/VendingBuild=true` and `DEBUG=false` are enforced. The
-security patch is aligned in `system.prop` and in TrickyStore `boot=/vendor=`;
-your `system=` choice is preserved.
+With PIF Inject / Inject-S, `/data/adb/pif.prop` is canonical: it is synced to the PIF
+module and `PIF_ENFORCE` (default `spoofBuild/Props/VendingBuild=true`, `DEBUG=false`) is
+enforced. With any PIF that defines `SECURITY_PATCH`, the security patch is aligned as
+described under *Device support*. The module never ships a fingerprint; bring your own.
 
 ## UI
 

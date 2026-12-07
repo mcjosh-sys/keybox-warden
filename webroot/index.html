@@ -267,6 +267,9 @@ async function refresh() {
   } else if (S.state === 'safe') {
     dot.className = 'dot bad'; st.textContent = 'No valid keybox';
     $('count').textContent = ''; $('countLabel').textContent = 'BASIC-only safe mode. Save a new YurikeyXX.xml to Download/Keybox.';
+  } else if (S.state === 'notrickystore') {
+    dot.className = 'dot bad'; st.textContent = 'TrickyStore not installed';
+    $('count').textContent = ''; $('countLabel').textContent = 'Install TrickyStore; keyboxes are managed once it is present.';
   } else {
     dot.className = 'dot'; st.textContent = 'Not checked yet'; $('count').textContent = ''; $('countLabel').textContent = 'Tap Check now.';
   }
@@ -402,6 +405,7 @@ function summarize(kind, j) {
     return ['bad', '✕', 'Can\'t roll back', R.reason ? 'The previous keybox is ' + R.reason + '.' : 'See Technical details.'];
   }
   if (R.state === 'error' || (!R.state && j.exit !== '0')) return ['bad', '✕', 'The check didn\'t finish', 'Open Technical details below to see why.'];
+  if (R.state === 'notrickystore') return ['bad', '✕', 'TrickyStore isn\'t installed', 'Keyboxes are used by TrickyStore. Install it, reboot, then check again.'];
   if (R.state === 'unknown') return ['warn', '!', 'Clock not set yet', 'The phone\'s clock isn\'t synced, so expiry can\'t be judged. Try again in a minute.'];
   if (R.state === 'safe') return ['bad', '✕', kind === 'dry' ? 'No valid keybox (dry run)' : 'No valid keybox',
     'Play services ' + (kind === 'dry' ? 'would be' : 'were') + ' detached to protect BASIC integrity. Save a new YurikeyXX.xml to Download/Keybox.'];

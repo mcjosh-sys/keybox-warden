@@ -1,5 +1,29 @@
 # Changelog
 
+### v2.3.0 (2026-12-07)
+- **Device agnostic.** Nothing device-specific ships any more: the hard-coded
+  `system.prop` (security patch 2026-11-05) and the bundled Pixel 6a fingerprint
+  (`config/pif.prop`) are gone. Earlier versions forced both onto any phone they were
+  installed on.
+- Detects what the device runs and only acts where it is safe (`auto` defaults):
+  - **PIF Inject / Inject-S:** `/data/adb/pif.prop` managed as before (spoof flags
+    enforced, module copy synced)
+  - **PlayIntegrityFork (osm0sis), chiteroman PIF:** config read-only; used as the
+    source of the security patch
+  - **No PIF:** keybox management only
+- Security patch alignment (`system.prop`, TrickyStore `boot=`/`vendor=`) only when the
+  active PIF config defines `SECURITY_PATCH`; otherwise an override this module made
+  earlier is removed. `system.prop` is generated at install time, so the props are right
+  from the first boot after an update.
+- The ROM's `spoof_pif_config` setting is only deleted when a PIF module is installed
+  to replace it; ROM-only spoofing setups are left alone
+- Without TrickyStore the module says so (manager description, WebUI, install log)
+  instead of silently failing; the watcher picks TrickyStore up as soon as it is installed
+- New options: `PIF_SYNC`, `PIF_ENFORCE`, `PATCH_SYNC`, `ROM_SPOOF_CLEANUP` (auto/1/0),
+  `TS_DIR`. `env` / WebUI Environment shows the device, TrickyStore, PIF variant, patch
+  source and ROM spoof status
+- Notifications fall back to a plain style on Android builds without `-S bigtext`
+
 ### v2.2.0 (2026-12-06)
 - **WebUI redesign for responsiveness.** Check now, Fetch, Dry run and Rollback run as
   background jobs: the button reacts instantly, and a progress card shows each stage

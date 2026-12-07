@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # Integrity Keybox Guard v2 - keeps a valid keybox installed for TrickyStore,
-# syncs PIF config, removes ROM spoof conflicts, and watches continuously.
+# syncs PIF config + security patch when a supported PIF is present, and watches continuously.
 #
 # Usage: keybox_guard.sh <mode> [arg]
 #   action        full check now (Action button / WebUI); kills GMS on change
@@ -62,6 +62,10 @@ NOTIFY=1
 WARN_HOURS="24 6"
 ARCHIVE_DEAD=1
 KILL_GMS_ON_CHANGE=1
+PIF_SYNC=auto
+PIF_ENFORCE="spoofBuild=true spoofProps=true spoofVendingBuild=true DEBUG=false"
+PATCH_SYNC=auto
+ROM_SPOOF_CLEANUP=auto
 [ -f "$GUARD_DIR/guard.conf" ] && . "$GUARD_DIR/guard.conf"
 [ -f "$STATE_DIR/guard.conf" ] && . "$STATE_DIR/guard.conf"
 # Legacy v1 option
@@ -70,6 +74,7 @@ KILL_GMS_ON_CHANGE=1
   *) INBOX_GLOBS=""; for _d in $INBOX_DIRS; do INBOX_GLOBS="$INBOX_GLOBS $_d/*.xml"; done ;;
 esac
 [ -n "$GUARD_INBOX_GLOBS" ] && INBOX_GLOBS="$GUARD_INBOX_GLOBS"
+[ -n "$GUARD_TS_DIR" ] && TS_DIR="$GUARD_TS_DIR"
 [ -n "$GUARD_AUTO_DOWNLOAD" ] && AUTO_DOWNLOAD="$GUARD_AUTO_DOWNLOAD"
 [ -n "$GUARD_NO_NET" ] && NO_NET=1
 
@@ -251,7 +256,8 @@ download() { # url out
 notify() { # tag title text
   [ "$NOTIFY" = "1" ] && [ "$DRY_RUN" != "1" ] || return 0
   [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || return 0
-  $CMD notification post -S bigtext -t "$2" "kbguard_$1" "$3" >/dev/null 2>&1
+  $CMD notification post -S bigtext -t "$2" "kbguard_$1" "$3" >/dev/null 2>&1 || \
+    $CMD notification post -t "$2" "kbguard_$1" "$3" >/dev/null 2>&1
 }
 
 map_storage() { # /storage/emulated/0/... -> /data/media/0/... when FUSE path absent
@@ -456,16 +462,63 @@ remove_targets() {
 }
 
 # ---------------------------------------------------------------- PIF sync --
-sync_pif() {
-  if [ ! -s "$PIF_CANON" ]; then
-    [ -s "$GUARD_DIR/config/pif.prop" ] || return 0
-    log "pif: seeding canonical config from module template"
-    event change "Created pif.prop from the bundled Pixel template"
-    [ "$DRY_RUN" = "1" ] || cp "$GUARD_DIR/config/pif.prop" "$PIF_CANON"
-    CHANGED=1
+# ------------------------------------------------------------ integrations --
+# Works with whatever the device runs; only touches what it recognises.
+# Play Integrity Fix forks share the module id "playintegrityfix" but differ:
+#   inject : PIF Inject / Inject-S (KOWX712)  /data/adb/pif.prop (+ module copy)  -> managed
+#   fork   : osm0sis PlayIntegrityFork        custom.pif.json / custom.pif.prop   -> read-only
+#   legacy : chiteroman PIF and similar        pif.json                            -> read-only
+detect_integrations() {
+  PIF_KIND=none; PIF_NAME=""; PIF_PATCH_SRC=""; PIF_PATCH=""
+  __pm="$PIF_MODULE_DIR/module.prop"
+  if [ -f "$__pm" ] && [ ! -f "$PIF_MODULE_DIR/disable" ] && [ ! -f "$PIF_MODULE_DIR/remove" ]; then
+    PIF_NAME="$(sed -n 's/^name=//p' "$__pm" | head -n 1) $(sed -n 's/^version=//p' "$__pm" | head -n 1)"
+    if grep -qiE '^(name|version)=.*inject' "$__pm" || \
+       { [ -f "$PIF_MODULE_DIR/pif.prop" ] && grep -qs '/data/adb/pif.prop' "$PIF_MODULE_DIR"/*.sh; }; then
+      PIF_KIND=inject
+      PIF_PATCH_SRC="$PIF_CANON"; [ -s "$PIF_CANON" ] || PIF_PATCH_SRC="$PIF_MODULE_DIR/pif.prop"
+    elif [ -f "$PIF_MODULE_DIR/custom.pif.json" ] || [ -f "$PIF_MODULE_DIR/custom.pif.prop" ] || grep -qi 'PlayIntegrityFork' "$__pm"; then
+      PIF_KIND=fork
+      for __f in custom.pif.prop custom.pif.json pif.prop pif.json; do
+        [ -s "$PIF_MODULE_DIR/$__f" ] && { PIF_PATCH_SRC="$PIF_MODULE_DIR/$__f"; break; }
+      done
+    else
+      PIF_KIND=legacy
+      for __f in "$PIF_MODULE_DIR/pif.json" /data/adb/pif.json "$PIF_MODULE_DIR/pif.prop"; do
+        [ -s "$__f" ] && { PIF_PATCH_SRC="$__f"; break; }
+      done
+    fi
   fi
-  [ -s "$PIF_CANON" ] || return 0
-  for _kv in spoofBuild=true spoofProps=true spoofVendingBuild=true DEBUG=false; do
+  [ -n "$PIF_PATCH_SRC" ] && PIF_PATCH=$(grep -oE '"?SECURITY_PATCH"?[[:space:]]*[:=][[:space:]]*"?[0-9]{4}-[0-9]{2}-[0-9]{2}' "$PIF_PATCH_SRC" 2>/dev/null | \
+    grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' | head -n 1)
+  TS_NAME=""
+  [ -f /data/adb/modules/tricky_store/module.prop ] && \
+    TS_NAME="$(sed -n 's/^name=//p' /data/adb/modules/tricky_store/module.prop | head -n 1) $(sed -n 's/^version=//p' /data/adb/modules/tricky_store/module.prop | head -n 1 | cut -d' ' -f1)"
+  # auto = act only where it is known to be safe
+  PIF_SYNC_ON=0; [ "$PIF_SYNC" != "0" ] && [ "$PIF_KIND" = "inject" ] && [ -s "$PIF_CANON" ] && PIF_SYNC_ON=1
+  PATCH_SYNC_ON=0; [ "$PATCH_SYNC" != "0" ] && [ -n "$PIF_PATCH" ] && PATCH_SYNC_ON=1
+  ROM_CLEAN_ON=0
+  case "$ROM_SPOOF_CLEANUP" in
+    1) ROM_CLEAN_ON=1 ;;
+    0) ;;
+    *) [ "$PIF_KIND" != "none" ] && ROM_CLEAN_ON=1 ;;   # only when a PIF module replaces the ROM's spoof
+  esac
+}
+
+rom_spoof_status() {
+  __r=""
+  case "$(content query --uri content://settings/secure/spoof_pif_config 2>/dev/null)" in
+    ""|*"No result"*) ;;
+    *) __r="spoof_pif_config setting present" ;;
+  esac
+  getprop 2>/dev/null | grep -qE '\[persist\.sys\.(pihooks|pixelprops)' && __r="${__r:+$__r; }pihooks/pixelprops props present (never touched)"
+  echo "${__r:-none detected}"
+}
+
+# Inject-fork PIF only: keep spoof flags sane and the module copy in sync.
+pif_manage() {
+  [ "$PIF_SYNC_ON" = "1" ] || return 0
+  for _kv in $PIF_ENFORCE; do
     _k=${_kv%%=*}
     grep -qx "$_kv" "$PIF_CANON" 2>/dev/null && continue
     log "pif: enforcing $_kv"
@@ -475,14 +528,28 @@ sync_pif() {
     fi
     CHANGED=1
   done
-  if [ -d "$PIF_MODULE_DIR" ] && ! cmp -s "$PIF_CANON" "$PIF_MODULE_DIR/pif.prop" 2>/dev/null; then
+  if [ -f "$PIF_MODULE_DIR/pif.prop" ] && ! cmp -s "$PIF_CANON" "$PIF_MODULE_DIR/pif.prop" 2>/dev/null; then
     log "pif: syncing module copy"
     event change "Synced pif.prop to the PlayIntegrityFix module"
     [ "$DRY_RUN" = "1" ] || cp "$PIF_CANON" "$PIF_MODULE_DIR/pif.prop"
     CHANGED=1
   fi
-  _patch=$(sed -n 's/^SECURITY_PATCH=//p' "$PIF_CANON" 2>/dev/null | head -n 1 | tr -d ' \r')
-  [ -n "$_patch" ] || return 0
+}
+
+# Align the security patch level with the PIF fingerprint: TrickyStore boot/vendor
+# patch + ro.*security_patch props. Only when the active PIF config defines one;
+# otherwise any override this module created earlier is removed.
+patch_sync() {
+  if [ "$PATCH_SYNC_ON" != "1" ]; then
+    if [ -f "$GUARD_DIR/system.prop" ]; then
+      log "patch: sync inactive - removing this module's system.prop (props revert after reboot)"
+      event change "Stopped overriding the security patch props (back to stock after reboot)"
+      [ "$DRY_RUN" = "1" ] || rm -f "$GUARD_DIR/system.prop"
+      CHANGED=1
+    fi
+    return 0
+  fi
+  _patch="$PIF_PATCH"
   if ! grep -qx "ro.build.version.security_patch=$_patch" "$GUARD_DIR/system.prop" 2>/dev/null; then
     log "patch: system.prop -> $_patch"
     [ "$DRY_RUN" = "1" ] || printf 'ro.build.version.security_patch=%s\nro.vendor.build.security_patch=%s\n' "$_patch" "$_patch" >"$GUARD_DIR/system.prop"
@@ -500,7 +567,7 @@ vendor=$_patch"
       [ "$DRY_RUN" = "1" ] || printf '%s\n' "$_want" >"$TS_DIR/security_patch.txt"
       CHANGED=1
     fi
-    [ "$DRY_RUN" = "1" ] || [ -e "$TS_DIR/pif_auto_security_patch" ] || touch "$TS_DIR/pif_auto_security_patch" 2>/dev/null
+    [ "$PIF_KIND" = "inject" ] && [ "$DRY_RUN" != "1" ] && [ ! -e "$TS_DIR/pif_auto_security_patch" ] && touch "$TS_DIR/pif_auto_security_patch" 2>/dev/null
   fi
   if [ "$DRY_RUN" != "1" ]; then
     for _p in ro.build.version.security_patch ro.vendor.build.security_patch; do
@@ -512,6 +579,7 @@ vendor=$_patch"
 }
 
 delete_rom_spoof() {
+  [ "$ROM_CLEAN_ON" = "1" ] || return 0
   _out=$(content query --uri content://settings/secure/spoof_pif_config 2>/dev/null)
   case "$_out" in ""|*"No result"*) return 0 ;; esac
   log "rom: deleting competing secure/spoof_pif_config"
@@ -678,8 +746,20 @@ run_check() {
   rotate_log
   log "=== check (dry=$DRY_RUN${WHY:+ trigger=$WHY}, root=$ROOT_IMPL) ==="
   progress 5 "Syncing Play Integrity Fix config"
-  sync_pif
+  detect_integrations
+  pif_manage
+  patch_sync
   [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && delete_rom_spoof
+
+  if [ ! -d "$TS_DIR" ]; then
+    log "TrickyStore not found ($TS_DIR) - nothing to install keyboxes into"
+    event bad "TrickyStore isn't installed - install it so keyboxes can be used"
+    write_state notrickystore "" 0 ""
+    write_result notrickystore "" "" ""
+    set_description "⚪ TrickyStore not installed · checked $(date '+%m-%d %H:%M') | Install TrickyStore; this module then validates, installs and rotates its keyboxes."
+    progress 100 "Done"
+    return 0
+  fi
 
   if ! clock_sane; then
     log "clock not set yet ($(date -u)); skipping keybox decisions"
@@ -786,7 +866,7 @@ run_check() {
     write_state valid "$_label" "$st_num" "$st_na"
     write_result valid "$_label" "$st_na" "$_left"
     _icon="🟢"; [ "$_left" -lt 86400 ] && _icon="🟡"
-    set_description "$_icon $_label · expires $(fmt_ts "$st_na") ($(fmt_left "$_left")) · checked $(date '+%m-%d %H:%M') | Validates/installs keyboxes from Download/Keybox, auto-fetches Yurikey, syncs PIF + patch, BASIC-only safe mode when no valid keybox."
+    set_description "$_icon $_label · expires $(fmt_ts "$st_na") ($(fmt_left "$_left")) · checked $(date '+%m-%d %H:%M') | Validates/installs keyboxes from Download/Keybox, auto-fetches Yurikey, aligns PIF + patch when present, BASIC-only safe mode when no valid keybox."
   else
     remove_targets
     final_state="NO VALID KEYBOX"
@@ -844,7 +924,7 @@ fingerprint() {
       _g=$(map_storage "$_g")
       for _f in $_g; do [ -f "$_f" ] && $BB stat -c '%n %s %Y' "$_f" 2>/dev/null; done
     done
-    $BB stat -c '%n %s %Y' "$TS_DIR/keybox.xml" "$TS_DIR/target.txt" "$PIF_CANON" 2>/dev/null
+    $BB stat -c '%n %s %Y' "$TS_DIR" "$TS_DIR/keybox.xml" "$TS_DIR/target.txt" "$PIF_CANON" 2>/dev/null
   } | $BB md5sum | cut -c1-32
 }
 
@@ -956,8 +1036,18 @@ run_env() {
   [ -n "$BB" ] && $BB --list 2>/dev/null | grep -qx wget && __net="${__net:+$__net, }busybox wget"
   echo "  network:    ${__net:-none (no curl/wget: GitHub fetch + revocation refresh disabled)}"
   echo "  module:     $GUARD_DIR"
-  echo "  trickystore:$( [ -d "$TS_DIR" ] && echo " $TS_DIR" || echo " MISSING ($TS_DIR)")"
-  echo "  pif:        $( [ -s "$PIF_CANON" ] && echo "$PIF_CANON" || echo "no $PIF_CANON (template will seed it)")$( [ -d "$PIF_MODULE_DIR" ] && echo " + module" )"
+  detect_integrations
+  echo "  device:     $(getprop ro.product.manufacturer) $(getprop ro.product.model) ($(getprop ro.product.device)), Android $(getprop ro.build.version.release) / SDK $(getprop ro.build.version.sdk)"
+  echo "  trickystore:$( [ -d "$TS_DIR" ] && echo " ${TS_NAME:-present} ($TS_DIR)" || echo " NOT FOUND ($TS_DIR) - required for keyboxes")"
+  case "$PIF_KIND" in
+    inject) __pd="$PIF_NAME - Inject fork; pif.prop $( [ "$PIF_SYNC_ON" = "1" ] && echo "managed" || echo "left alone")" ;;
+    fork)   __pd="$PIF_NAME - PlayIntegrityFork; read-only" ;;
+    legacy) __pd="$PIF_NAME - read-only" ;;
+    *)      __pd="none detected (keybox management still works)" ;;
+  esac
+  echo "  pif:        $__pd"
+  echo "  patchsync:  $( [ "$PATCH_SYNC_ON" = "1" ] && echo "on - $PIF_PATCH from $PIF_PATCH_SRC" || echo "off$( [ "$PATCH_SYNC" = "0" ] && echo " (disabled)" || echo " (PIF config has no SECURITY_PATCH)")")"
+  echo "  romspoof:   $(rom_spoof_status); cleanup $( [ "$ROM_CLEAN_ON" = "1" ] && echo on || echo off)"
   echo "  watcher:    $(daemon_running && echo "running (pid $(cat "$PIDFILE"))" || echo stopped)"
   [ "$ROOT_IMPL" = "magisk" ] && echo "  webui:      Magisk has no built-in WebUI - open it with WebUI X or KsuWebUI"
   return 0
@@ -1019,6 +1109,16 @@ case "$MODE" in
     __i=0; while [ ! -s "$JOB_DIR/pid" ] && [ "$__i" -lt 20 ]; do sleep 0.1 2>/dev/null || sleep 1; __i=$((__i + 1)); done
     echo started ;;
   rollback) with_lock run_rollback ;;
+  sysprop)
+    # Install-time: write system.prop for this module dir so the patch props are
+    # right from the first boot after an update (nothing else is touched).
+    detect_integrations
+    if [ "$PATCH_SYNC_ON" = "1" ]; then
+      printf 'ro.build.version.security_patch=%s\nro.vendor.build.security_patch=%s\n' "$PIF_PATCH" "$PIF_PATCH" >"$GUARD_DIR/system.prop"
+      echo "security patch props -> $PIF_PATCH (from $PIF_PATCH_SRC)"
+    else
+      rm -f "$GUARD_DIR/system.prop"; echo "security patch props left stock"
+    fi ;;
   daemon-run) MODE=daemon; with_lock run_check ;;
   *) with_lock run_check ;;
 esac

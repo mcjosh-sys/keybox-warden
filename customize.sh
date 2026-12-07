@@ -1,7 +1,7 @@
 #!/system/bin/sh
 SKIPUNZIP=0
 STATE_DIR=/data/adb/integrity_keybox_guard
-ui_print "- Integrity Keybox Guard v2"
+ui_print "- Integrity Keybox Guard v2.3"
 if [ "$APATCH" = "true" ]; then ui_print "- Root: APatch ${APATCH_VER:-}"
 elif [ "$KSU" = "true" ]; then ui_print "- Root: KernelSU ${KSU_VER:-} ${KSU_KERNEL_VER_CODE:+(kernel $KSU_KERNEL_VER_CODE)}"
 elif [ -n "$MAGISK_VER_CODE" ]; then
@@ -24,6 +24,19 @@ set_perm_recursive "$MODPATH" 0 0 0755 0644
 for f in service.sh post-fs-data.sh action.sh uninstall.sh common/keybox_guard.sh; do
   set_perm "$MODPATH/$f" 0 0 0755
 done
+# Device integrations (nothing device-specific ships with the module).
+M=/data/adb/modules/playintegrityfix
+if [ -d /data/adb/tricky_store ] || [ -d /data/adb/modules/tricky_store ]; then
+  ui_print "- TrickyStore: found"
+else
+  ui_print "! TrickyStore not found - install it; keyboxes are managed once it is present"
+fi
+if [ -f "$M/module.prop" ]; then
+  ui_print "- Play Integrity Fix: $(sed -n 's/^name=//p' "$M/module.prop" | head -n 1) $(sed -n 's/^version=//p' "$M/module.prop" | head -n 1)"
+else
+  ui_print "- Play Integrity Fix: not installed (optional; keybox management works without it)"
+fi
+ui_print "- $(sh "$MODPATH/common/keybox_guard.sh" sysprop 2>/dev/null)"
 if [ -s /data/adb/tricky_store/keybox.xml ]; then
   ui_print "- Installed keybox:"
   GUARD_NO_NET=1 sh "$MODPATH/common/keybox_guard.sh" inspect /data/adb/tricky_store/keybox.xml 2>/dev/null | \
