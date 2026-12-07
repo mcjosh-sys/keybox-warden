@@ -1,11 +1,14 @@
-# Integrity Keybox Guard
+# Keybox Warden
 
-[![Release](https://img.shields.io/github/v/release/mcjosh-sys/integrity-keybox-guard)](https://github.com/mcjosh-sys/integrity-keybox-guard/releases/latest)
-[![License](https://img.shields.io/github/license/mcjosh-sys/integrity-keybox-guard)](LICENSE)
-[![Downloads](https://img.shields.io/github/downloads/mcjosh-sys/integrity-keybox-guard/total)](https://github.com/mcjosh-sys/integrity-keybox-guard/releases)
+[![Release](https://img.shields.io/github/v/release/mcjosh-sys/keybox-warden)](https://github.com/mcjosh-sys/keybox-warden/releases/latest)
+[![License](https://img.shields.io/github/license/mcjosh-sys/keybox-warden)](LICENSE)
+[![Downloads](https://img.shields.io/github/downloads/mcjosh-sys/keybox-warden/total)](https://github.com/mcjosh-sys/keybox-warden/releases)
 
 A root module for APatch, KernelSU and Magisk that keeps a valid keybox installed for
 TrickyStore.
+
+Formerly *Integrity Keybox Guard*. The module ID (`integrity_keybox_guard`) is unchanged,
+so new versions install over the old one and keep its settings.
 
 Keyboxes expire and get revoked. When that happens, Play Integrity quietly drops from
 STRONG to BASIC, and you usually find out when an app stops working. This module checks
@@ -34,7 +37,7 @@ you before the current one runs out.
 
 ## Installation
 
-1. Download the latest zip from [Releases](https://github.com/mcjosh-sys/integrity-keybox-guard/releases/latest).
+1. Download the latest zip from [Releases](https://github.com/mcjosh-sys/keybox-warden/releases/latest).
 2. Install it from your root manager (Modules > Install from storage).
 3. Reboot.
 
@@ -203,7 +206,7 @@ and TrickyStore config are kept.
 python3 tools/build_zip.py
 ```
 
-This builds `IntegrityKeyboxGuard-<version>.zip` from the repository and updates
+This builds `KeyboxWarden-<version>.zip` from the repository and updates
 `update.json` for the version in `module.prop`. To release:
 
 1. Bump `version` and `versionCode` in `module.prop` and add an entry to

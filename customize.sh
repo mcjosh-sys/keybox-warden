@@ -1,7 +1,7 @@
 #!/system/bin/sh
 SKIPUNZIP=0
 STATE_DIR=/data/adb/integrity_keybox_guard
-ui_print "- Integrity Keybox Guard v2.3"
+ui_print "- Keybox Warden $(sed -n "s/^version=//p" "$MODPATH/module.prop")"
 if [ "$APATCH" = "true" ]; then ui_print "- Root: APatch ${APATCH_VER:-}"
 elif [ "$KSU" = "true" ]; then ui_print "- Root: KernelSU ${KSU_VER:-} ${KSU_KERNEL_VER_CODE:+(kernel $KSU_KERNEL_VER_CODE)}"
 elif [ -n "$MAGISK_VER_CODE" ]; then
@@ -15,7 +15,7 @@ ui_print "  expiry/revocation is caught live, no reboot or Action needed"
 mkdir -p "$STATE_DIR" 2>/dev/null
 chmod 700 "$STATE_DIR"
 if [ ! -f "$STATE_DIR/guard.conf" ]; then
-  printf '# Overrides for Integrity Keybox Guard (see module guard.conf for options)\n' >"$STATE_DIR/guard.conf"
+  printf '# Overrides for Keybox Warden (see module guard.conf for options)\n' >"$STATE_DIR/guard.conf"
 fi
 # Carry over the live status line from the running version.
 [ -f /data/adb/modules/integrity_keybox_guard/status.txt ] && \

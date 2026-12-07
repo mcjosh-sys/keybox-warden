@@ -1,4 +1,4 @@
-# Minimal DER/X.509 reader for Integrity Keybox Guard (POSIX/busybox awk).
+# Minimal DER/X.509 reader for Keybox Warden (POSIX/busybox awk).
 # Input: hex bytes as printed by `od -An -tx1 -v`.
 # MODE=cert -> one TAB-separated line:
 #   notBefore notAfter serial pubkey subjectHex issuerHex subjectText issuerText

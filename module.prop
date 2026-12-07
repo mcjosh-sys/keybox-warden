@@ -1,7 +1,7 @@
 id=integrity_keybox_guard
-name=Integrity Keybox Guard
-version=v2.3.0
-versionCode=230
+name=Keybox Warden
+version=v2.3.1
+versionCode=231
 author=mcjosh
 description=Keeps Play Integrity STRONG: resident watcher validates every cert (expiry, chain, revocation, key match), auto-installs keyboxes from Download/Keybox, prefetches Yurikey, aligns PIF + patch when present, BASIC-only safe mode when no valid keybox.
-updateJson=https://raw.githubusercontent.com/mcjosh-sys/integrity-keybox-guard/main/update.json
+updateJson=https://raw.githubusercontent.com/mcjosh-sys/keybox-warden/main/update.json

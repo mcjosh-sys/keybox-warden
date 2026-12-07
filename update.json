@@ -1,6 +1,6 @@
 {
-  "version": "v2.3.0",
-  "versionCode": 230,
-  "zipUrl": "https://github.com/mcjosh-sys/integrity-keybox-guard/releases/download/v2.3.0/IntegrityKeyboxGuard-v2.3.0.zip",
-  "changelog": "https://raw.githubusercontent.com/mcjosh-sys/integrity-keybox-guard/main/CHANGELOG.md"
+  "version": "v2.3.1",
+  "versionCode": 231,
+  "zipUrl": "https://github.com/mcjosh-sys/keybox-warden/releases/download/v2.3.1/KeyboxWarden-v2.3.1.zip",
+  "changelog": "https://raw.githubusercontent.com/mcjosh-sys/keybox-warden/main/CHANGELOG.md"
 }

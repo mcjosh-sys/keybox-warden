@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Integrity Keybox Guard v2 - keeps a valid keybox installed for TrickyStore,
+# Keybox Warden v2 - keeps a valid keybox installed for TrickyStore,
 # syncs PIF config + security patch when a supported PIF is present, and watches continuously.
 #
 # Usage: keybox_guard.sh <mode> [arg]
@@ -1019,7 +1019,7 @@ run_json() {
 }
 
 run_env() {
-  echo "Integrity Keybox Guard $(sed -n 's/^version=//p' "$GUARD_DIR/module.prop" 2>/dev/null) - environment"
+  echo "Keybox Warden $(sed -n 's/^version=//p' "$GUARD_DIR/module.prop" 2>/dev/null) - environment"
   echo "  root:       $ROOT_IMPL (detected via $ROOT_SRC)"
   for __r in apatch ksu magisk; do root_installed $__r && echo "  installed:  $__r userspace present"; done
   echo "  selinux:    $(cat /proc/self/attr/current 2>/dev/null | tr -d '\0')"

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Integrity Keybox Guard</title>
+<title>Keybox Warden</title>
 <style>
   :root {
     --bg:#0e1014; --card:#171a21; --card2:#1d2129; --line:#2a2f3a; --fg:#e9ebf1; --dim:#98a1b3;
@@ -135,7 +135,7 @@
 </head>
 <body>
 <header>
-  <h1>Keybox Guard</h1>
+  <h1>Keybox Warden</h1>
   <span class="chip" id="rootChip">…</span>
 </header>
 
@@ -507,7 +507,7 @@ async function toggleWatcher() {
 async function saveCfg() {
   const v = id => $(id);
   const lines = [
-    '# Written by the Integrity Keybox Guard WebUI',
+    '# Written by the Keybox Warden WebUI',
     'AUTO_DOWNLOAD=' + (v('AUTO_DOWNLOAD').checked ? 1 : 0),
     'NOTIFY=' + (v('NOTIFY').checked ? 1 : 0),
     'ARCHIVE_DEAD=' + (v('ARCHIVE_DEAD').checked ? 1 : 0),

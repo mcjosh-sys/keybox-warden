@@ -1,5 +1,11 @@
 # Changelog
 
+### v2.3.1 (2026-12-07)
+- Renamed to **Keybox Warden**; the project now lives at
+  https://github.com/mcjosh-sys/keybox-warden and updates are served from there. The
+  module ID and data folders are unchanged, so settings, backups and logs carry over.
+- MIT license included in the module zip
+
 ### v2.3.0 (2026-12-07)
 - **Device agnostic.** Nothing device-specific ships any more: the hard-coded
   `system.prop` (security patch 2026-11-05) and the bundled Pixel 6a fingerprint

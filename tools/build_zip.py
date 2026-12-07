@@ -8,7 +8,7 @@ update.json and runtime status.txt. Shell scripts get 0755.
 """
 import argparse, hashlib, json, os, zipfile
 
-REPO = "mcjosh-sys/integrity-keybox-guard"
+REPO = "mcjosh-sys/keybox-warden"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXCLUDE_DIRS = {"tools"}
 EXCLUDE_FILES = {"update.json", "status.txt"}
@@ -30,7 +30,7 @@ def main():
     a = ap.parse_args()
     p = props()
     version, code = p["version"], int(p["versionCode"])
-    name = f"IntegrityKeyboxGuard-{version}.zip"
+    name = f"KeyboxWarden-{version}.zip"
     path = os.path.join(a.out, name)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         for root, dirs, files in os.walk(ROOT):
