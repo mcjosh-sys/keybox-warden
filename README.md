@@ -1,6 +1,7 @@
 # Integrity Keybox Guard
 
 [![Release](https://img.shields.io/github/v/release/mcjosh-sys/integrity-keybox-guard)](https://github.com/mcjosh-sys/integrity-keybox-guard/releases/latest)
+[![License](https://img.shields.io/github/license/mcjosh-sys/integrity-keybox-guard)](LICENSE)
 [![Downloads](https://img.shields.io/github/downloads/mcjosh-sys/integrity-keybox-guard/total)](https://github.com/mcjosh-sys/integrity-keybox-guard/releases)
 
 A root module for APatch, KernelSU and Magisk that keeps a valid keybox installed for
@@ -213,9 +214,35 @@ This builds `IntegrityKeyboxGuard-<version>.zip` from the repository and updates
 Root managers read `update.json` from `main`, so the update appears once the release
 exists.
 
+## Disclaimer
+
+This module is provided as is, without warranty of any kind (see the [license](LICENSE)).
+Use it at your own risk.
+
+- It changes files and system properties used by other modules (TrickyStore, Play
+  Integrity Fix) and restarts Google Play services. Keep backups and know how to recover
+  your device, for example by booting into safe mode or removing modules from recovery.
+- Passing Play Integrity is not guaranteed. Google can change its checks or revoke a
+  keybox at any time, and results depend on your device, ROM and other modules.
+- Keyboxes come from third parties. The module checks that a keybox is currently valid,
+  not where it came from or whether you are allowed to use it.
+- Changing how your device reports its integrity may break the terms of service of Google
+  or of individual apps, and could lead to restricted or banned accounts. You are
+  responsible for how you use this module and for complying with the laws and terms that
+  apply to you.
+- This project is not affiliated with or endorsed by Google, the TrickyStore or Play
+  Integrity Fix developers, or Yurikey.
+
+The author is not responsible for bricked devices, lost data, banned accounts or any
+other damage.
+
 ## Credits
 
 - [TrickyStore](https://github.com/5ec1cff/TrickyStore) by 5ec1cff
 - [Play Integrity Fix](https://github.com/chiteroman/PlayIntegrityFix) by chiteroman, and
   its forks by osm0sis and KOWX712
 - [Yurikey](https://github.com/Yurii0307/yurikey) by Yurii0307
+
+## License
+
+[MIT](LICENSE)
