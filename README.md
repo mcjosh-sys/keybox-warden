@@ -1,7 +1,7 @@
 # Integrity Keybox Guard (APatch / KernelSU / Magisk module)
 
 **Version:** v2.2.0 · **Author:** mcjosh ·
-**Repo:** https://github.com/mcjosh-sys/integrity-keybox-guard-vili
+**Repo:** https://github.com/mcjosh-sys/integrity-keybox-guard
 
 Automates the Play Integrity setup on a Xiaomi 11T Pro (vili) running
 Infinity-X / Android 17. It manages the shared configuration of the modules
@@ -137,7 +137,7 @@ Integrity.
 ## Updates
 
 `module.prop` has an `updateJson` entry pointing at
-[`update.json`](https://raw.githubusercontent.com/mcjosh-sys/integrity-keybox-guard-vili/main/update.json), so APatch, KernelSU
+[`update.json`](https://raw.githubusercontent.com/mcjosh-sys/integrity-keybox-guard/main/update.json), so APatch, KernelSU
 and Magisk show an **Update** button in the module list when a newer release is published.
 The changelog shown there comes from [`CHANGELOG.md`](CHANGELOG.md).
 

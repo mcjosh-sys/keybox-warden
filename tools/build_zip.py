@@ -8,7 +8,7 @@ update.json and runtime status.txt. Shell scripts get 0755.
 """
 import argparse, hashlib, json, os, zipfile
 
-REPO = "mcjosh-sys/integrity-keybox-guard-vili"
+REPO = "mcjosh-sys/integrity-keybox-guard"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXCLUDE_DIRS = {"tools"}
 EXCLUDE_FILES = {"update.json", "status.txt"}
