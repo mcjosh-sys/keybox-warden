@@ -1,5 +1,21 @@
 # Changelog
 
+### v2.4.0 (2026-12-18)
+- **Verify with Google.** Local checks can't see a key Google has blocked before it reaches
+  the public revocation list. The new WebUI button (or `verify` on the command line) runs a
+  real Play Integrity check through Play Integrity API Checker (SPIC), reads the verdict and
+  returns, in about 20 seconds.
+- Each keybox's verdict is remembered together with the setup it was measured under
+  (PIF fingerprint, `DEVICE_INITIAL_SDK_INT`, patch levels, TrickyStore targets).
+  A BASIC verdict only demotes the key while that setup is unchanged, and is only
+  called a likely blocked key when the same setup previously passed STRONG; otherwise
+  the status diffs the current setup against the last STRONG baseline and points at
+  Play Integrity Fix first, so a fingerprint problem no longer brands good keys.
+- Honest status: the description and WebUI no longer call every valid key "STRONG-capable".
+  They show 🟢 STRONG confirmed by Google, 🔵 not verified yet, 🟡 DEVICE only or a
+  stale previous-setup verdict, or 🔴 BASIC only. The keybox list marks keys that gave
+  BASIC under the current setup.
+
 ### v2.3.1 (2026-12-07)
 - Renamed to **Keybox Warden**; the project now lives at
   https://github.com/mcjosh-sys/keybox-warden and updates are served from there. The

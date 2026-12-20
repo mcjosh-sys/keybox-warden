@@ -8,6 +8,7 @@
 #   daemon        resident watcher: inbox/tamper/expiry/periodic re-checks
 #   fetch         force a Yurikey GitHub download + validation now
 #   rollback      reinstall the previous keybox if it is still valid
+#   verify        ask Google for a real Play Integrity verdict (drives SPIC on screen)
 #   inspect FILE  print a full validation report for one keybox
 #   json          machine-readable status for the WebUI
 #   env           show detected root solution / tools (APatch, KernelSU, Magisk)
@@ -46,6 +47,11 @@ GITHUB_KB=$STATE_DIR/github_keybox.xml
 REMOVED_TARGETS=$STATE_DIR/removed_targets
 JOB_DIR=$STATE_DIR/job
 WARNED=$STATE_DIR/warned
+VERDICT_FILE=$STATE_DIR/google_verdicts      # sha level epoch [env] (history, newest last)
+REJECTED=$STATE_DIR/google_rejected          # sha epoch [env] label - BASIC under that env
+LAST_STRONG=$STATE_DIR/last_strong.env       # env snapshot Google last confirmed STRONG
+UI_XML=$STATE_DIR/ui.xml
+SPIC_PKG=gr.nikolasspyr.integritycheck
 KEY_URL=https://raw.githubusercontent.com/Yurii0307/yurikey/main/key
 STATUS_URL=https://android.googleapis.com/attestation/status
 
@@ -469,7 +475,7 @@ remove_targets() {
 #   fork   : osm0sis PlayIntegrityFork        custom.pif.json / custom.pif.prop   -> read-only
 #   legacy : chiteroman PIF and similar        pif.json                            -> read-only
 detect_integrations() {
-  PIF_KIND=none; PIF_NAME=""; PIF_PATCH_SRC=""; PIF_PATCH=""
+  PIF_KIND=none; PIF_NAME=""; PIF_PATCH_SRC=""; PIF_PATCH=""; PIF_FP=""; PIF_DISI=""
   __pm="$PIF_MODULE_DIR/module.prop"
   if [ -f "$__pm" ] && [ ! -f "$PIF_MODULE_DIR/disable" ] && [ ! -f "$PIF_MODULE_DIR/remove" ]; then
     PIF_NAME="$(sed -n 's/^name=//p' "$__pm" | head -n 1) $(sed -n 's/^version=//p' "$__pm" | head -n 1)"
@@ -491,6 +497,10 @@ detect_integrations() {
   fi
   [ -n "$PIF_PATCH_SRC" ] && PIF_PATCH=$(grep -oE '"?SECURITY_PATCH"?[[:space:]]*[:=][[:space:]]*"?[0-9]{4}-[0-9]{2}-[0-9]{2}' "$PIF_PATCH_SRC" 2>/dev/null | \
     grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}' | head -n 1)
+  if [ -n "$PIF_PATCH_SRC" ] && [ -s "$PIF_PATCH_SRC" ]; then
+    PIF_FP=$(sed -n 's/.*FINGERPRINT[^:=]*[:=][[:space:]]*"\{0,1\}\([^",}]*\).*/\1/p' "$PIF_PATCH_SRC" 2>/dev/null | head -n 1 | tr -d ' \r')
+    PIF_DISI=$(sed -n 's/.*DEVICE_INITIAL_SDK_INT[^:=]*[:=][^0-9]*\([0-9][0-9]*\).*/\1/p' "$PIF_PATCH_SRC" 2>/dev/null | head -n 1)
+  fi
   TS_NAME=""
   [ -f /data/adb/modules/tricky_store/module.prop ] && \
     TS_NAME="$(sed -n 's/^name=//p' /data/adb/modules/tricky_store/module.prop | head -n 1) $(sed -n 's/^version=//p' /data/adb/modules/tricky_store/module.prop | head -n 1 | cut -d' ' -f1)"
@@ -670,6 +680,256 @@ kill_google() {
   event change "Restarted Play Integrity services so the change applies now"
 }
 
+# --------------------------------------------------------------- environment --
+# A Google verdict only describes the setup it was measured under: the PIF
+# fingerprint/DISI, the security patch levels and which Play packages
+# TrickyStore targets. Verdicts and BASIC rejections are therefore scoped to
+# a hash of that environment; changing the setup makes old marks stale
+# instead of blaming the keybox. The last STRONG environment is kept as a
+# baseline so a later BASIC can be explained as a diff.
+ENV_ID=""; ENV_FP=""; ENV_DISI=""; ENV_PATCH=""; ENV_TS_PATCH=""; ENV_TARGETS=""; ENV_DIFF=""
+G_ENV=""; LS_ENV_ID=""; LS_FP=""; LS_DISI=""; LS_PATCH=""; LS_TS_PATCH=""; LS_TARGETS=""; LS_KB_SHA=""; LS_KB_LABEL=""; LS_EPOCH=0
+
+target_signature() {
+  _sig=""
+  for _p in $GOOGLE_PKGS; do
+    _line=$(grep -E "^$(echo "$_p" | sed 's/\./\\./g')[!?]?[[:space:]]*$" "$TS_DIR/target.txt" 2>/dev/null | head -n 1 | tr -d ' \t\r')
+    _sig="${_sig:+$_sig;}${_p}=${_line:-absent}"
+  done
+  printf '%s' "$_sig"
+}
+
+ts_patch_signature() {
+  [ -s "$TS_DIR/security_patch.txt" ] || return 0
+  tr -d ' \t\r' <"$TS_DIR/security_patch.txt" 2>/dev/null | tr '\n' ';' | sed 's/;;*/;/g; s/;$//'
+}
+
+current_env() {
+  detect_integrations
+  ENV_FP="$PIF_FP"; ENV_DISI="$PIF_DISI"
+  ENV_PATCH="$PIF_PATCH"; [ -n "$ENV_PATCH" ] || ENV_PATCH=$(getprop ro.build.version.security_patch 2>/dev/null)
+  ENV_TS_PATCH=$(ts_patch_signature); ENV_TARGETS=$(target_signature)
+  ENV_ID=$(printf '%s|%s|%s|%s|%s' "$ENV_FP" "$ENV_DISI" "$ENV_PATCH" "$ENV_TS_PATCH" "$ENV_TARGETS" | $BB md5sum 2>/dev/null | cut -c1-32)
+}
+ensure_env() { [ -n "$ENV_ID" ] || current_env; }
+
+fp_donor() { # fingerprint -> product/donor short name
+  _d=$(printf '%s' "$1" | cut -d/ -f2); echo "${_d%_beta}" | sed 's/^$/none/'
+}
+
+record_last_strong() { # sha label
+  [ "$DRY_RUN" = "1" ] && return 0
+  ensure_env
+  cat >"$LAST_STRONG.tmp" <<EOF
+LS_ENV_ID='$ENV_ID'
+LS_FP='$ENV_FP'
+LS_DISI='$ENV_DISI'
+LS_PATCH='$ENV_PATCH'
+LS_TS_PATCH='$ENV_TS_PATCH'
+LS_TARGETS='$ENV_TARGETS'
+LS_KB_SHA='$1'
+LS_KB_LABEL='$2'
+LS_EPOCH='$(now_epoch)'
+EOF
+  mv -f "$LAST_STRONG.tmp" "$LAST_STRONG" 2>/dev/null
+  LS_ENV_ID="$ENV_ID"; LS_FP="$ENV_FP"; LS_DISI="$ENV_DISI"; LS_PATCH="$ENV_PATCH"
+  LS_TS_PATCH="$ENV_TS_PATCH"; LS_TARGETS="$ENV_TARGETS"; LS_KB_SHA="$1"; LS_KB_LABEL="$2"; LS_EPOCH=$(now_epoch)
+}
+
+load_last_strong() {
+  LS_ENV_ID=""; LS_FP=""; LS_DISI=""; LS_PATCH=""; LS_TS_PATCH=""; LS_TARGETS=""; LS_KB_SHA=""; LS_KB_LABEL=""; LS_EPOCH=0
+  [ -s "$LAST_STRONG" ] && . "$LAST_STRONG" 2>/dev/null
+}
+
+env_diff() { # sets ENV_DIFF: current env vs last STRONG baseline
+  ensure_env; load_last_strong
+  if [ -z "$LS_ENV_ID" ]; then ENV_DIFF="no STRONG baseline yet"; return 0; fi
+  if [ "$LS_ENV_ID" = "$ENV_ID" ]; then ENV_DIFF="same setup as last STRONG"; return 0; fi
+  _parts=""
+  [ "$LS_FP" != "$ENV_FP" ] && _parts="${_parts:+$_parts; }fingerprint $(fp_donor "$LS_FP") -> $(fp_donor "$ENV_FP")"
+  [ "$LS_DISI" != "$ENV_DISI" ] && _parts="${_parts:+$_parts; }DEVICE_INITIAL_SDK_INT ${LS_DISI:-?} -> ${ENV_DISI:-?}"
+  [ "$LS_PATCH" != "$ENV_PATCH" ] && _parts="${_parts:+$_parts; }security patch ${LS_PATCH:-?} -> ${ENV_PATCH:-?}"
+  [ "$LS_TS_PATCH" != "$ENV_TS_PATCH" ] && _parts="${_parts:+$_parts; }TrickyStore patch changed"
+  [ "$LS_TARGETS" != "$ENV_TARGETS" ] && _parts="${_parts:+$_parts; }Play-services targets changed"
+  ENV_DIFF="${_parts:-setup changed since last STRONG}"
+}
+
+# ------------------------------------------------------------ Google verdict --
+# Local checks can't see a key Google has blocked server-side before it reaches
+# the public revocation list. A real Play Integrity verdict (via SPIC) can.
+google_rejected() { # sha -> 0 only if BASIC was recorded under the current env
+  [ -n "$1" ] && [ -s "$REJECTED" ] || return 1
+  ensure_env
+  $BB awk -v s="$1" -v e="$ENV_ID" '$1 == s && $3 == e { found = 1 } END { exit !found }' "$REJECTED" 2>/dev/null
+}
+google_status() { # sha -> G_LEVEL (STRONG|DEVICE|BASIC|NONE|"") + G_EPOCH + G_ENV
+  G_LEVEL=""; G_EPOCH=0; G_ENV=""
+  [ -n "$1" ] || return 0
+  __gv=$(grep "^$1 " "$VERDICT_FILE" 2>/dev/null | tail -n 1)
+  [ -z "$__gv" ] && __gv=$(grep "^$1 " "$REJECTED" 2>/dev/null | tail -n 1 | \
+    $BB awk '{ e = ($3 ~ /^[0-9a-f][0-9a-f]*$/ && length($3) >= 32) ? $3 : ""; print $1, "BASIC", $2, e }')
+  [ -n "$__gv" ] || return 0
+  G_LEVEL=$(echo "$__gv" | cut -d' ' -f2); G_EPOCH=$(echo "$__gv" | cut -d' ' -f3); G_ENV=$(echo "$__gv" | cut -d' ' -f4)
+}
+kb_better() { # rej gen notAfter  vs  rej gen notAfter -> 0 if the first is better
+  [ "$1" != "$4" ] && { [ "$1" = "0" ]; return; }      # not rejected by Google beats rejected
+  [ "$2" -gt "$5" ] && return 0
+  [ "$2" -eq "$5" ] && [ "$3" \> "$6" ] && return 0
+  return 1
+}
+
+ui_dump() { rm -f "$UI_XML"; uiautomator dump "$UI_XML" >/dev/null 2>&1; [ -s "$UI_XML" ]; }
+ui_node() { grep -o "<node [^>]*resource-id=\"$1\"[^>]*>" "$UI_XML" 2>/dev/null | head -n 1; }
+ui_attr() { printf '%s' "$1" | sed -n "s/.* $2=\"\([^\"]*\)\".*/\1/p" | sed 's/&quot;/"/g; s/&apos;/'"'"'/g; s/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g'; }
+ui_tap_node() { # node -> tap its centre
+  __b=$(ui_attr "$1" bounds | sed 's/\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]/\1 \2 \3 \4/')
+  [ -n "$__b" ] || return 1
+  set -- $__b; input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 ))
+}
+# Other apps' /data/data dirs are hidden inside a manager's mount namespace (the
+# WebUI runs there), so ask the package list instead.
+spic_installed() {
+  grep -q "^$SPIC_PKG " /data/system/packages.list 2>/dev/null || pm path "$SPIC_PKG" >/dev/null 2>&1
+}
+spic_on_top() { dumpsys activity activities 2>/dev/null | grep -m 1 topResumedActivity | grep -q "$SPIC_PKG"; }
+screen_ready() {
+  dumpsys power 2>/dev/null | grep -q 'mWakefulness=Awake' || return 1
+  ! dumpsys window 2>/dev/null | grep -qE 'isKeyguardShowing=true|mDreamingLockscreen=true|mShowingLockscreen=true'
+}
+
+write_vresult() { # state [level] [detail]
+  [ -n "$RESULT_FILE" ] || return 0
+  printf 'state=%s\ngoogle=%s\nlabel=%s\ndetail=%s\nswitched=%s\n' "$1" "$2" "$_klabel" "$3" "$_switched" >"$RESULT_FILE"
+}
+
+run_verify() {
+  rotate_log
+  log "=== verify with Google (via SPIC) ==="
+  _klabel=""; _switched=""
+  progress 5 "Getting ready"
+  if ! spic_installed; then
+    log "verify: SPIC ($SPIC_PKG) not installed"
+    event bad "Play Integrity API Checker (SPIC) isn't installed"
+    write_vresult nospic; return 1
+  fi
+  if [ "$(getprop sys.boot_completed 2>/dev/null)" != "1" ] || ! screen_ready; then
+    log "verify: screen off or locked"
+    event bad "The phone has to be unlocked with the screen on"
+    write_vresult locked; return 1
+  fi
+  refresh_revocation 0
+  current_env
+  _ksha=""; _kvalid=0
+  if [ -s "$TS_DIR/keybox.xml" ]; then
+    _ksha=$(sha "$TS_DIR/keybox.xml")
+    validate_keybox "$TS_DIR/keybox.xml" && _kvalid=1
+    _klabel=$(kb_label "$KB_DEVICEID")
+  fi
+
+  progress 15 "Opening Play Integrity API Checker"
+  event info "Opening SPIC - don't touch the screen for a few seconds"
+  am start -S -W -n "$SPIC_PKG/.MainActivity" >/dev/null 2>&1
+  _i=0; _btn=""
+  while [ "$_i" -lt 12 ]; do
+    sleep 1; _i=$((_i + 1))
+    ui_dump || continue
+    _btn=$(ui_node "$SPIC_PKG:id/check_btn"); [ -n "$_btn" ] && break
+  done
+  if [ -z "$_btn" ]; then
+    log "verify: SPIC's Check button not found"
+    event bad "Couldn't find SPIC's Check button"
+    spic_on_top && input keyevent KEYCODE_BACK
+    write_vresult noui; return 1
+  fi
+  _d0=$(ui_attr "$(ui_node "$SPIC_PKG:id/basic_integrity_icon")" content-desc)
+
+  progress 35 "Asking Google for a verdict"
+  ui_tap_node "$_btn"
+  _b=""; _dv=""; _s=""; _msg=""; _i=0
+  while [ "$_i" -lt 45 ]; do
+    sleep 1; _i=$((_i + 1))
+    ui_dump || continue
+    _b=$(ui_attr "$(ui_node "$SPIC_PKG:id/basic_integrity_icon")" content-desc)
+    _dv=$(ui_attr "$(ui_node "$SPIC_PKG:id/device_integrity_icon")" content-desc)
+    _s=$(ui_attr "$(ui_node "$SPIC_PKG:id/strong_integrity_icon")" content-desc)
+    [ -n "$_b" ] && [ "$_b" != "$_d0" ] && break
+    _msg=$(ui_attr "$(ui_node "android:id/message")" text)
+    [ -n "$_msg" ] && break
+  done
+  progress 70 "Reading the verdict"
+  __n=0; while spic_on_top && [ "$__n" -lt 3 ]; do input keyevent KEYCODE_BACK; sleep 0.7; __n=$((__n + 1)); done
+  rm -f "$UI_XML"
+
+  if [ -z "$_b" ] || [ "$_b" = "$_d0" ]; then
+    log "verify: no verdict${_msg:+ (SPIC: $_msg)}"
+    event bad "No verdict from Google${_msg:+: $_msg}"
+    write_vresult timeout "" "$_msg"; return 1
+  fi
+  # Verdicts nest (STRONG > DEVICE > BASIC), so the pattern is readable in any UI language.
+  _p=Pass
+  if [ "$_b" != "Pass" ] && [ "$_b" != "Fail" ]; then
+    if [ "$_b" != "$_dv" ] || [ "$_dv" != "$_s" ]; then _p=$_b
+    else
+      log "verify: can't read SPIC's result (all rows say '$_b')"
+      event bad "Couldn't read SPIC's result - run the check in SPIC itself"
+      write_vresult unreadable; return 1
+    fi
+  fi
+  _lvl=NONE
+  [ "$_b" = "$_p" ] && _lvl=BASIC
+  [ "$_lvl" = BASIC ] && [ "$_dv" = "$_p" ] && _lvl=DEVICE
+  [ "$_lvl" = DEVICE ] && [ "$_s" = "$_p" ] && _lvl=STRONG
+  log "verify: Google verdict $_lvl (basic=$_b device=$_dv strong=$_s) for ${_klabel:-no keybox}"
+
+  _now=$(now_epoch)
+  { grep -v "^${_ksha:-none} " "$VERDICT_FILE" 2>/dev/null | tail -n 30; echo "${_ksha:-none} $_lvl $_now $ENV_ID"; } >"$VERDICT_FILE.tmp" && \
+    mv -f "$VERDICT_FILE.tmp" "$VERDICT_FILE"
+  env_diff
+  case "$_lvl" in
+    STRONG) event ok "Google confirms STRONG integrity with ${_klabel:-this setup}" ;;
+    DEVICE) event warn "Google gives DEVICE but not STRONG integrity" ;;
+    BASIC)  event bad "Google gives BASIC integrity only" ;;
+    NONE)   event bad "Google gives no integrity at all - not a keybox problem" ;;
+  esac
+  if [ "$_kvalid" = "1" ]; then
+    if [ "$_lvl" = BASIC ]; then
+      { grep -v "^$_ksha " "$REJECTED" 2>/dev/null; echo "$_ksha $_now $ENV_ID $_klabel"; } >"$REJECTED.tmp" && \
+        mv -f "$REJECTED.tmp" "$REJECTED"
+      log "verify: $_klabel marked BASIC under current setup (env $ENV_ID; $ENV_DIFF)"
+      if [ -n "$LS_ENV_ID" ] && [ "$LS_ENV_ID" = "$ENV_ID" ]; then
+        event bad "$_klabel gives BASIC in the same setup that once passed STRONG, so Google has most likely blocked this key"
+        notify google "Google rejects $_klabel" \
+          "This setup previously passed STRONG, but Google now only gives BASIC integrity with $_klabel. Save a newer keybox to Download/Keybox - it is installed automatically."
+      else
+        event bad "Google gives BASIC under the current setup ($ENV_DIFF)"
+        event warn "DEVICE failed, so check the PIF fingerprint first - this alone does not prove the key is blocked"
+        notify google "BASIC integrity under current setup" \
+          "Google only gives BASIC integrity with $_klabel. Changed since last STRONG: $ENV_DIFF. Check the Play Integrity Fix fingerprint first, then verify again."
+      fi
+    elif [ "$_lvl" = STRONG ] || [ "$_lvl" = DEVICE ]; then
+      if [ -s "$REJECTED" ] && grep -q "^$_ksha " "$REJECTED" 2>/dev/null; then
+        grep -v "^$_ksha " "$REJECTED" >"$REJECTED.tmp"; mv -f "$REJECTED.tmp" "$REJECTED"
+        log "verify: $_klabel no longer marked as rejected"
+      fi
+      [ "$_lvl" = STRONG ] && record_last_strong "$_ksha" "$_klabel"
+    fi
+  fi
+
+  # Re-run the check quietly so status, ranking and (if needed) a switch to
+  # another keybox reflect the verdict.
+  progress 85 "Updating the status"
+  __pf=$PROGRESS_FILE; __ef=$EVENTS_FILE; PROGRESS_FILE=""; EVENTS_FILE=""; __rf=$RESULT_FILE; RESULT_FILE=""
+  __q=$QUIET; QUIET=1; WHY=verify run_check; QUIET=$__q
+  PROGRESS_FILE=$__pf; EVENTS_FILE=$__ef; RESULT_FILE=$__rf
+  if [ "$KB_CHANGED" = "1" ] && [ -n "$st_id" ]; then
+    _switched=$(kb_label "$st_id")
+    event change "Switched to $_switched, which Google hasn't rejected - verify again to confirm"
+  fi
+  write_vresult verified "$_lvl" "$ENV_DIFF"
+  progress 100 "Done"
+  [ "$QUIET" = "1" ] || echo "Google verdict: $_lvl${_klabel:+ ($_klabel)}${_switched:+ - switched to $_switched}"
+}
+
 set_description() {
   [ "$DRY_RUN" = "1" ] && return 0
   _desc=$(echo "$1" | tr -d '\n|&\\')
@@ -698,6 +958,10 @@ KB_GEN_INSTALLED='$3'
 KB_EXPIRY='$4'
 KB_EXPIRY_EPOCH='$_ep'
 CHECKED_EPOCH='$(now_epoch)'
+GOOGLE='$G_LEVEL'
+GOOGLE_EPOCH='${G_EPOCH:-0}'
+GOOGLE_ENV='$G_ENV'
+ENV_ID='$ENV_ID'
 EOF
   mv -f "$STATE_ENV.tmp" "$STATE_ENV"
 }
@@ -711,6 +975,8 @@ expiry=$(fmt_ts "$3")
 left=$( [ -n "$4" ] && fmt_left "$4")
 changed=$CHANGED
 keybox_changed=$KB_CHANGED
+google=$G_LEVEL
+envdiff=$ENV_DIFF
 dry=$DRY_RUN
 EOF
 }
@@ -719,8 +985,9 @@ EOF
 # re-validating every keybox on each dashboard refresh).
 cand_record() { # file valid(true|false) - uses current KB_* vars
   _ep=0; [ -n "$KB_NOTAFTER" ] && _ep=$(to_epoch "$KB_NOTAFTER")
-  printf '%s\t{"file":%s,"label":%s,"gen":%s,"valid":%s,"installed":@INST@,"expiryEpoch":%s,"reason":%s,"short":%s}\n' \
-    "$(sha "$1")" "$(json_str "$1")" "$(json_str "$(kb_label "$KB_DEVICEID")")" "${KB_GEN:-0}" "$2" "$_ep" \
+  __cs=$(sha "$1"); __cr=false; google_rejected "$__cs" && __cr=true
+  printf '%s\t{"file":%s,"label":%s,"gen":%s,"valid":%s,"installed":@INST@,"googleRejected":%s,"expiryEpoch":%s,"reason":%s,"short":%s}\n' \
+    "$__cs" "$(json_str "$1")" "$(json_str "$(kb_label "$KB_DEVICEID")")" "${KB_GEN:-0}" "$2" "$__cr" "$_ep" \
     "$(json_str "$KB_REASON")" "$(json_str "$( [ "$2" = true ] && echo "valid until $(fmt_ts "$KB_NOTAFTER")" || short_reason "$KB_REASON")")" \
     >>"$TMPROOT.cands" 2>/dev/null
 }
@@ -750,6 +1017,7 @@ run_check() {
   pif_manage
   patch_sync
   [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && delete_rom_spoof
+  current_env
 
   if [ ! -d "$TS_DIR" ]; then
     log "TrickyStore not found ($TS_DIR) - nothing to install keyboxes into"
@@ -775,12 +1043,14 @@ run_check() {
 
   progress 22 "Validating the installed keybox"
   : >"$TMPROOT.cands" 2>/dev/null || mkdir -p "$TMPROOT"
-  inst_valid=0; inst_na=""; inst_id=""; inst_num=0; inst_sha=""
+  inst_valid=0; inst_na=""; inst_id=""; inst_num=0; inst_sha=""; inst_rej=0
   if validate_keybox "$TS_DIR/keybox.xml"; then
     inst_valid=1; inst_na="$KB_NOTAFTER"; inst_id="$KB_DEVICEID"; inst_num=$KB_GEN
     inst_sha=$(sha "$TS_DIR/keybox.xml")
     log "installed: $(kb_label "$inst_id") $KB_REASON"
     event ok "Installed keybox $(kb_label "$inst_id") is valid until $(fmt_ts "$inst_na")"
+    google_rejected "$inst_sha" && inst_rej=1 && \
+      event warn "Google gave BASIC only with $(kb_label "$inst_id") when it was last verified"
     cand_record "$TS_DIR/keybox.xml" true
   else
     log "installed keybox invalid: $KB_REASON"
@@ -794,6 +1064,7 @@ run_check() {
   if [ "$AUTO_DOWNLOAD" = "1" ] || [ "$_force_fetch" = "1" ]; then
     _want=0
     [ "$inst_valid" != "1" ] && _want=1
+    [ "$inst_rej" = "1" ] && _want=1
     if [ "$inst_valid" = "1" ]; then
       _left=$(( $(to_epoch "$inst_na") - $(now_epoch) ))
       [ "$_left" -lt $((PREFETCH_HOURS * 3600)) ] && _want=1
@@ -806,7 +1077,7 @@ run_check() {
     fi
   fi
 
-  best_file=""; best_na=""; best_id=""; best_num=0
+  best_file=""; best_na=""; best_id=""; best_num=0; best_rej=0
   _cands=$(list_candidates)
   _ncand=$(printf '%s\n' "$_cands" | grep -c .); _icand=0; _nok=0; _nbad=0
   _ifs="$IFS"; IFS='
@@ -817,9 +1088,10 @@ run_check() {
     progress $((35 + 50 * _icand / (_ncand + 1))) "Checking keybox $_icand of $_ncand ($(basename "$_f"))"
     if validate_keybox "$_f"; then
       _nok=$((_nok + 1)); cand_record "$_f" true
-      log "candidate ok: $_f ($(kb_label "$KB_DEVICEID"), gen=$KB_GEN, $KB_REASON)"
-      if [ -z "$best_file" ] || [ "$KB_GEN" -gt "$best_num" ] || { [ "$KB_GEN" -eq "$best_num" ] && [ "$KB_NOTAFTER" \> "$best_na" ]; }; then
-        best_file="$_f"; best_na="$KB_NOTAFTER"; best_id="$KB_DEVICEID"; best_num="$KB_GEN"
+      _crej=0; google_rejected "$(sha "$_f")" && _crej=1
+      log "candidate ok: $_f ($(kb_label "$KB_DEVICEID"), gen=$KB_GEN, $KB_REASON)$( [ "$_crej" = 1 ] && echo " [BASIC under current setup]")"
+      if [ -z "$best_file" ] || kb_better "$_crej" "$KB_GEN" "$KB_NOTAFTER" "$best_rej" "$best_num" "$best_na"; then
+        best_file="$_f"; best_na="$KB_NOTAFTER"; best_id="$KB_DEVICEID"; best_num="$KB_GEN"; best_rej=$_crej
       fi
     else
       log "candidate rejected: $_f ($KB_REASON)"
@@ -840,8 +1112,9 @@ run_check() {
   [ -s "$REMOVED_TARGETS" ] && _was_safe=1
   if [ -n "$best_file" ] && [ "$(sha "$best_file")" = "$inst_sha" ]; then
     st_id="$inst_id"; st_na="$inst_na"; st_num=$inst_num
-  elif [ -n "$best_file" ] && { [ "$inst_valid" != "1" ] || [ "$best_num" -gt "$inst_num" ] || \
-       { [ "$best_num" -eq "$inst_num" ] && [ "$best_num" -gt 0 ] && [ "$best_na" \> "$inst_na" ]; }; }; then
+  elif [ -n "$best_file" ] && { [ "$inst_valid" != "1" ] || { [ "$inst_rej" = "1" ] && [ "$best_rej" = "0" ]; } || \
+       { [ "$best_rej" = "$inst_rej" ] && { [ "$best_num" -gt "$inst_num" ] || \
+         { [ "$best_num" -eq "$inst_num" ] && [ "$best_num" -gt 0 ] && [ "$best_na" \> "$inst_na" ]; }; }; }; }; then
     if validate_keybox "$best_file" && install_keybox "$best_file"; then
       st_id="$best_id"; st_na="$best_na"; st_num=$best_num
       notify install "Installed keybox $(kb_label "$best_id")" \
@@ -851,7 +1124,8 @@ run_check() {
     fi
   elif [ "$inst_valid" = "1" ]; then
     [ -n "$best_file" ] && log "keeping installed $(kb_label "$inst_id") (gen=$inst_num) over $(kb_label "$best_id") (gen=$best_num)"
-    [ -n "$best_file" ] && [ "$best_num" -lt "$inst_num" ] && event info "Kept $(kb_label "$inst_id") - it's newer than anything in the inbox"
+    [ -n "$best_file" ] && [ "$best_num" -lt "$inst_num" ] && [ "$best_rej" = "$inst_rej" ] && event info "Kept $(kb_label "$inst_id") - it's newer than anything in the inbox"
+    [ -n "$best_file" ] && [ "$best_rej" = "1" ] && [ "$inst_rej" = "0" ] && event info "Kept $(kb_label "$inst_id") - Google rejected $(kb_label "$best_id")"
     st_id="$inst_id"; st_na="$inst_na"; st_num=$inst_num
   fi
 
@@ -860,15 +1134,39 @@ run_check() {
     _left=$(( $(to_epoch "$st_na") - $(now_epoch) ))
     _label=$(kb_label "$st_id")
     final_state="VALID ($_label, until $(fmt_ts "$st_na"), $(fmt_left "$_left") left)"
-    verdict_hint="DEVICE/STRONG capable"
+    current_env
+    google_status "$(sha "$TS_DIR/keybox.xml")"
+    env_diff
+    if [ "$G_LEVEL" = "STRONG" ] && { [ -z "$G_ENV" ] || [ "$G_ENV" = "$ENV_ID" ]; } && [ "$LS_ENV_ID" != "$ENV_ID" ]; then
+      record_last_strong "$(sha "$TS_DIR/keybox.xml")" "$_label"; env_diff
+    fi
+    case "$G_LEVEL" in
+      STRONG) _icon="🟢"; _gtxt="STRONG confirmed by Google $(date -d "@$G_EPOCH" '+%m-%d %H:%M' 2>/dev/null)"; verdict_hint="Google confirmed STRONG integrity" ;;
+      DEVICE) _icon="🟡"; _gtxt="Google: DEVICE only, no STRONG"; verdict_hint="Google gives DEVICE but not STRONG" ;;
+      BASIC)
+        if [ -n "$G_ENV" ] && [ "$G_ENV" != "$ENV_ID" ]; then
+          _icon="🟡"; _gtxt="Google gave BASIC under a previous setup - verify again"
+          verdict_hint="BASIC was measured under a previous setup ($ENV_DIFF); verify again under the current setup"
+        elif [ -n "$LS_ENV_ID" ] && [ "$LS_ENV_ID" = "$ENV_ID" ]; then
+          _icon="🔴"; _gtxt="Google gives BASIC only - key likely blocked"
+          verdict_hint="Google gives BASIC only in the same setup that once passed STRONG; the key is most likely blocked"
+        else
+          _icon="🔴"; _gtxt="Google gives BASIC only under the current setup"
+          verdict_hint="Google gives BASIC only under the current setup ($ENV_DIFF); check the PIF fingerprint first"
+        fi ;;
+      NONE)   _icon="🔴"; _gtxt="Google gives no integrity"; verdict_hint="Google gives no integrity (not a keybox problem)" ;;
+      *)      _icon="🔵"; _gtxt="not yet verified with Google"; verdict_hint="passes local checks; not yet verified with Google" ;;
+    esac
+    [ "$_left" -lt 86400 ] && { [ "$_icon" = "🟢" ] || [ "$_icon" = "🔵" ]; } && _icon="🟡"
     [ "$_was_safe" = "1" ] && notify safe "Play services re-attached" "Valid keybox $_label is installed - STRONG integrity should be back after a re-check."
     expiry_warnings "$(sha "$TS_DIR/keybox.xml")" "$_left" "$_label" "$st_na"
     write_state valid "$_label" "$st_num" "$st_na"
     write_result valid "$_label" "$st_na" "$_left"
-    _icon="🟢"; [ "$_left" -lt 86400 ] && _icon="🟡"
-    set_description "$_icon $_label · expires $(fmt_ts "$st_na") ($(fmt_left "$_left")) · checked $(date '+%m-%d %H:%M') | Validates/installs keyboxes from Download/Keybox, auto-fetches Yurikey, aligns PIF + patch when present, BASIC-only safe mode when no valid keybox."
+    set_description "$_icon $_label · $_gtxt · expires $(fmt_ts "$st_na") ($(fmt_left "$_left")) · checked $(date '+%m-%d %H:%M') | Validates/installs keyboxes from Download/Keybox, auto-fetches Yurikey, verifies with Google via SPIC, aligns PIF + patch when present."
   else
+    G_LEVEL=""; G_EPOCH=0; G_ENV=""
     remove_targets
+    current_env; env_diff
     final_state="NO VALID KEYBOX"
     verdict_hint="BASIC-only safe mode; drop a fresh keybox xml into Download/Keybox"
     [ "$_was_safe" = "1" ] || notify safe "No valid keybox - BASIC-only mode" \
@@ -981,8 +1279,9 @@ json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | 
 
 run_json() {
   NO_NET=1; QUIET=1; DRY_RUN=1
-  STATE=""; KB_LABEL=""; KB_EXPIRY=""; KB_EXPIRY_EPOCH=0; CHECKED_EPOCH=0
+  STATE=""; KB_LABEL=""; KB_EXPIRY=""; KB_EXPIRY_EPOCH=0; CHECKED_EPOCH=0; GOOGLE=""; GOOGLE_EPOCH=0; GOOGLE_ENV=""
   [ -f "$STATE_ENV" ] && . "$STATE_ENV"
+  current_env; env_diff
   _d=0; daemon_running && _d=1
   _rev=""; [ -s "$REVOCATION_CACHE" ] && _rev=$($BB stat -c %Y "$REVOCATION_CACHE" 2>/dev/null)
   printf '{"root":%s,"rootSource":%s,' "$(json_str "$ROOT_IMPL")" "$(json_str "$ROOT_SRC")"
@@ -990,6 +1289,10 @@ run_json() {
     "$(json_str "$STATE")" "$(json_str "$KB_LABEL")" "$(json_str "$(fmt_ts "$KB_EXPIRY")")" "${KB_EXPIRY_EPOCH:-0}" \
     "${CHECKED_EPOCH:-0}" "$(now_epoch)" "$_d" "${_rev:-0}"
   printf '"status":%s,' "$(json_str "$(cat "$STATUS" 2>/dev/null | head -n 1)")"
+  _spic=false; grep -q "^$SPIC_PKG " /data/system/packages.list 2>/dev/null && _spic=true
+  printf '"google":%s,"googleEpoch":%s,"spic":%s,' "$(json_str "$GOOGLE")" "${GOOGLE_EPOCH:-0}" "$_spic"
+  printf '"env":%s,"googleEnv":%s,"envDiff":%s,"lastStrongEpoch":%s,' \
+    "$(json_str "$ENV_ID")" "$(json_str "$GOOGLE_ENV")" "$(json_str "$ENV_DIFF")" "${LS_EPOCH:-0}"
   printf '"config":{"AUTO_DOWNLOAD":%s,"NOTIFY":%s,"ARCHIVE_DEAD":%s,"PREFETCH_HOURS":%s,"CHECK_INTERVAL":%s},' \
     "$(json_str "$AUTO_DOWNLOAD")" "$(json_str "$NOTIFY")" "$(json_str "$ARCHIVE_DEAD")" "$(json_str "$PREFETCH_HOURS")" "$(json_str "$CHECK_INTERVAL")"
   _busy=0; [ -d "$LOCKDIR" ] && kill -0 "$(cat "$LOCKDIR/pid" 2>/dev/null)" 2>/dev/null && _busy=1
@@ -1008,11 +1311,12 @@ run_json() {
     [ -f "$_f" ] || continue
     if validate_keybox "$_f"; then _ok=true; else _ok=false; fi
     _ep=0; [ -n "$KB_NOTAFTER" ] && _ep=$(to_epoch "$KB_NOTAFTER")
-    _isinst=false; [ "$(sha "$_f")" = "$_inst" ] && _isinst=true
+    _fs=$(sha "$_f"); _isinst=false; [ "$_fs" = "$_inst" ] && _isinst=true
+    _rj=false; google_rejected "$_fs" && _rj=true
     [ "$_first" = "1" ] || printf ','
     _first=0
-    printf '{"file":%s,"label":%s,"gen":%s,"valid":%s,"installed":%s,"expiryEpoch":%s,"reason":%s,"short":%s}' \
-      "$(json_str "$_f")" "$(json_str "$(kb_label "$KB_DEVICEID")")" "${KB_GEN:-0}" "$_ok" "$_isinst" "$_ep" "$(json_str "$KB_REASON")" \
+    printf '{"file":%s,"label":%s,"gen":%s,"valid":%s,"installed":%s,"googleRejected":%s,"expiryEpoch":%s,"reason":%s,"short":%s}' \
+      "$(json_str "$_f")" "$(json_str "$(kb_label "$KB_DEVICEID")")" "${KB_GEN:-0}" "$_ok" "$_isinst" "$_rj" "$_ep" "$(json_str "$KB_REASON")" \
       "$(json_str "$( [ "$_ok" = true ] && echo "valid until $(fmt_ts "$KB_NOTAFTER")" || short_reason "$KB_REASON")")"
   done
   printf ']}\n'
@@ -1097,8 +1401,8 @@ case "$MODE" in
     fi
     case "$ARG" in
       dry) __jm=action; __jd=1 ;;
-      action|fetch|rollback) __jm=$ARG; __jd=0 ;;
-      *) echo "usage: $0 job action|fetch|dry|rollback"; exit 2 ;;
+      action|fetch|rollback|verify) __jm=$ARG; __jd=0 ;;
+      *) echo "usage: $0 job action|fetch|dry|rollback|verify"; exit 2 ;;
     esac
     rm -rf "$JOB_DIR"; mkdir -p "$JOB_DIR"
     echo "$ARG" >"$JOB_DIR/kind"; date +%s >"$JOB_DIR/started"; echo "0|Starting" >"$JOB_DIR/progress"
@@ -1109,6 +1413,7 @@ case "$MODE" in
     __i=0; while [ ! -s "$JOB_DIR/pid" ] && [ "$__i" -lt 20 ]; do sleep 0.1 2>/dev/null || sleep 1; __i=$((__i + 1)); done
     echo started ;;
   rollback) with_lock run_rollback ;;
+  verify) with_lock run_verify ;;
   sysprop)
     # Install-time: write system.prop for this module dir so the patch props are
     # right from the first boot after an update (nothing else is touched).

@@ -24,6 +24,8 @@ you before the current one runs out.
 - Restores the best keybox if something else overwrites `keybox.xml`
 - Falls back to a BASIC-only safe mode when no valid keybox exists, and undoes it when one
   returns
+- Asks Google for a real Play Integrity verdict, scoped to the current fingerprint/patch
+  setup, so a fingerprint problem is not mistaken for a blocked key
 - Notifies you 24 h and 6 h before expiry
 - Optional Play Integrity Fix integration: keeps the PIF config and security patch level
   consistent
@@ -34,6 +36,8 @@ you before the current one runs out.
 - APatch, KernelSU (or KernelSU Next) or Magisk
 - [TrickyStore](https://github.com/5ec1cff/TrickyStore) or TrickyStore OSS
 - Optional: a Play Integrity Fix module and Zygisk
+- Optional: [Play Integrity API Checker](https://play.google.com/store/apps/details?id=gr.nikolasspyr.integritycheck)
+  (SPIC), for [Verify with Google](#verifying-with-google)
 
 ## Installation
 
@@ -92,6 +96,35 @@ are removed from TrickyStore's `target.txt`. That keeps BASIC integrity working 
 of failing outright. Their original lines are saved and put back as soon as a valid keybox
 is installed. Play services are restarted after every keybox or target change so the
 result applies immediately.
+
+### Verifying with Google
+
+A keybox can pass every local check and still be refused by Google, which sometimes stops
+trusting a widely shared key before it appears on the public revocation list. Only a real
+Play Integrity verdict shows that.
+
+**Verify with Google** in the WebUI (or `verify` on the command line) gets one. Getting a
+verdict requires an app registered with Google, so the module uses
+[Play Integrity API Checker](https://github.com/1nikolas/play-integrity-checker-app)
+(SPIC): it opens SPIC, runs a check, reads the result and goes back, which takes 10 to 20
+seconds. The phone must be unlocked, and you shouldn't touch the screen until it returns.
+SPIC is never run in the background or on a schedule.
+
+The verdict is stored for the installed keybox, together with a hash of the setup it was
+measured under (PIF fingerprint, `DEVICE_INITIAL_SDK_INT`, security patch levels and
+TrickyStore targets). A verdict only describes that setup:
+
+- **STRONG:** confirmed. The setup is remembered as the last known-good baseline.
+- **DEVICE:** Google accepts the device (so the fingerprint works) but not as STRONG.
+- **BASIC:** `DEVICE` failed under the current setup. That is ranked below other valid
+  keyboxes only while the setup is unchanged. It is only reported as a likely blocked key
+  when the same setup previously passed STRONG; otherwise the status shows what changed
+  since the last STRONG baseline (for example a different fingerprint donor or
+  `DEVICE_INITIAL_SDK_INT`) and points at Play Integrity Fix first. Changing the
+  fingerprint or patch makes old BASIC marks stale instead of blaming the keybox.
+
+Verifying the same key again later replaces its verdict. Verdicts recorded by older
+versions without a setup hash no longer demote a keybox; verify again to re-measure.
 
 ## Compatibility
 
@@ -165,6 +198,7 @@ Open the module in your root manager to see the installed keybox, a countdown to
 expiry, and a verdict for every keybox found. Available actions:
 
 - **Check now**
+- **Verify with Google:** see [Verifying with Google](#verifying-with-google)
 - **Fetch latest**
 - **Dry run:** shows what a check would change without changing anything
 - **Rollback:** restores the previous keybox
@@ -172,7 +206,14 @@ expiry, and a verdict for every keybox found. Available actions:
 The **Environment** and **Log** panels show what was detected and what the module did.
 
 The module description in the root manager also shows the current state, for example
-`🟢 Yurikey75 · expires 2026-12-16 06:14 UTC (8d 18h)`.
+`🟢 Yurikey77 · STRONG confirmed by Google 12-18 10:21 · expires 2026-12-28 06:14 UTC (9d 19h)`.
+
+| Icon | Meaning |
+|---|---|
+| 🟢 | Google confirmed STRONG integrity with this keybox |
+| 🔵 | Passes every local check; not verified with Google yet |
+| 🟡 | Google gives DEVICE only, or less than 24 hours left |
+| 🔴 | Google gives BASIC only, or no valid keybox is installed |
 
 ### Command line
 
@@ -182,6 +223,7 @@ G=/data/adb/modules/integrity_keybox_guard/common/keybox_guard.sh
 su -c "sh $G action"            # run a full check now
 su -c "sh $G fetch"             # fetch the latest Yurikey key
 su -c "sh $G rollback"          # restore the previous keybox
+su -c "sh $G verify"            # ask Google for a verdict (opens SPIC on screen)
 su -c "sh $G inspect FILE"      # per-certificate report for a keybox
 su -c "sh $G env"               # show detected root, TrickyStore and PIF
 su -c "sh $G start"             # start the watcher (stop to stop it)
@@ -196,6 +238,8 @@ su -c "DRY_RUN=1 sh $G action"  # report without changing anything
 | `/data/adb/integrity_keybox_guard/guard.log` | Log, rotated at 256 KB |
 | `/data/adb/integrity_keybox_guard/backups/` | The 8 most recent replaced keyboxes |
 | `/data/adb/tricky_store/keybox.xml.bak` | The last valid keybox, used by Rollback |
+| `/data/adb/integrity_keybox_guard/google_verdicts` | Google's verdict for each keybox verified |
+| `/data/adb/integrity_keybox_guard/google_rejected` | Keyboxes Google gave BASIC only |
 
 Uninstalling the module stops the watcher and removes its state directory. Your keyboxes
 and TrickyStore config are kept.
@@ -245,6 +289,7 @@ other damage.
 - [Play Integrity Fix](https://github.com/chiteroman/PlayIntegrityFix) by chiteroman, and
   its forks by osm0sis and KOWX712
 - [Yurikey](https://github.com/Yurii0307/yurikey) by Yurii0307
+- [Play Integrity API Checker](https://github.com/1nikolas/play-integrity-checker-app) by 1nikolas
 
 ## License
 
